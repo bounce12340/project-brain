@@ -46,7 +46,7 @@ The external AI connector provides **30 tools** (web search is only available to
 | Personal reminders | `list_todos`, `create_todo`, `update_todo` |
 | Kanban columns | `add_stage`, `rename_stage`, `reorder_stages`, `delete_stage` |
 | Meetings and training | `list_meetings`, `create_meeting`, `update_meeting` |
-| Contacts and published regulations | `search_contacts`, `list_regulations`, `create_regulation` |
+| Contacts and published regulations | `search_contacts`, `list_regulations`, `create_regulation`, `update_regulation` |
 | Web search (DeepSeek, in-app assistant only) | `web_search`, `web_fetch` |
 
 Tools retain website permissions; write tools require `mcp:write` and record the user and connector in the audit log. Private project content remains restricted, and regulatory drafts are excluded. Dates and meeting times use Asia/Taipei. OAuth requires the `OAUTH_KV` binding; deployment tokens also need Account → Workers KV Storage → Edit.

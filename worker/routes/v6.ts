@@ -4,7 +4,7 @@ import { createId, getProjectAccess, touchProject, writeAudit } from "../service
 import { INVALID_LINK, optionalString, requiredString, safeHttpUrl } from "../services/http";
 import { canEditProgress, canViewProject } from "../services/permissions";
 import { canApproveCcr, canTransitionCcr, ccrStatuses, type CcrStatus } from "../services/ccr";
-import { canManageRegwatch, deleteRegwatchEntry, mergeRegwatchAttachments, regwatchListStatus, type RegwatchAttachment } from "../services/regwatch";
+import { canManageRegwatch, KEY_POINTS_MAX, deleteRegwatchEntry, mergeRegwatchAttachments, regwatchListStatus, type RegwatchAttachment } from "../services/regwatch";
 import { currentTaipeiQuarter, taipeiDate } from "../services/time";
 import { recomputeAutoProgress } from "../services/auto-progress";
 import { runAutomationRules } from "../services/automation";
@@ -365,6 +365,9 @@ v6Routes.get("/regwatch", async (c) => {
   });
 });
 
+const KEY_POINTS_TOO_LONG = `重點不可超過 ${KEY_POINTS_MAX.toLocaleString("en-US")} 字`;
+const tooLongKeyPoints = (body: Record<string, unknown>) => typeof body.key_points === "string" && [...body.key_points].length > KEY_POINTS_MAX;
+
 v6Routes.post("/regwatch", async (c) => {
   const user = c.get("user");
   if (!canManageRegwatch(user)) return c.json({ error: "僅 RA/PV 組成員與管理員可維護法規動態" }, 403);
@@ -376,6 +379,7 @@ v6Routes.post("/regwatch", async (c) => {
   if (!date || !isIsoDate(date) || !entryTypes.has(type) || !line || !productLines.has(line) || !title) return c.json({ error: "法規動態資料不完整" }, 422);
   const link = optionalString(body, "link");
   if (link && !safeHttpUrl(link)) return c.json({ error: INVALID_LINK }, 422);
+  if (tooLongKeyPoints(body)) return c.json({ error: KEY_POINTS_TOO_LONG }, 422);
   // status=draft：先進「待審核」，核准後才對全員發布（AI 連接器新增的一律走這條）。
   const status = body.status === "draft" ? "draft" : "published";
   const id = createId("reg");
@@ -402,15 +406,17 @@ v6Routes.patch("/regwatch/:id", async (c) => {
   if (!isIsoDate(entryDate) || !entryTypes.has(type) || !productLines.has(line)) return c.json({ error: "日期、類型或產品線不正確" }, 422);
   const nextLink = "link" in body ? optionalString(body, "link") : current.link;
   if ("link" in body && nextLink && !safeHttpUrl(nextLink)) return c.json({ error: INVALID_LINK }, 422);
+  if (tooLongKeyPoints(body)) return c.json({ error: KEY_POINTS_TOO_LONG }, 422);
+  const nextTitle = optionalString(body, "title") ?? current.title;
   try {
     await c.env.DB.prepare("UPDATE reg_entries SET entry_date=?,entry_type=?,product_line=?,category=?,title=?,key_points=?,link=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?")
-      .bind(entryDate, type, line, "category" in body ? optionalString(body, "category") : current.category, optionalString(body, "title") ?? current.title, "key_points" in body ? optionalString(body, "key_points") : current.key_points, nextLink, c.req.param("id"), user.company_id).run();
+      .bind(entryDate, type, line, "category" in body ? optionalString(body, "category") : current.category, nextTitle, "key_points" in body ? optionalString(body, "key_points") : current.key_points, nextLink, c.req.param("id"), user.company_id).run();
   } catch (error) {
     if (error instanceof Error && error.message.includes("UNIQUE")) return c.json({ error: "相同日期與標題已存在" }, 422);
     throw error;
   }
-  await writeAudit(c.env.DB, user, "update", "reg_entry", c.req.param("id"), "更新法規動態");
-  return c.json({ ok: true });
+  await writeAudit(c.env.DB, user, "update", "reg_entry", c.req.param("id"), `更新法規動態「${nextTitle}」`);
+  return c.json({ ok: true, id: c.req.param("id"), title: nextTitle, status: current.status });
 });
 
 v6Routes.delete("/regwatch/:id", async (c) => {
