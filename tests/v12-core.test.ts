@@ -182,21 +182,21 @@ describe("SPEC-V12 progress-links route", () => {
       complete: [],
       create: [],
       milestones: [
-        { title: "收到 X 文件", due_date: "2026-12-01" },
+        { title: "收到 X 文件", due_date: "2099-12-01" },
         { title: "歷史會議", due_date: "2025-12-09" },
       ],
       dates: [
-        { task_id: "task-stability", due_date: "2026-12-31", reason: "收到文件後審查" },
-        { task_id: "other-project", due_date: "2026-12-31", reason: "未知任務" },
+        { task_id: "task-stability", due_date: "2099-12-31", reason: "收到文件後審查" },
+        { task_id: "other-project", due_date: "2099-12-31", reason: "未知任務" },
       ],
     }));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       complete: [],
       create: [],
-      milestones: [{ title: "收到 X 文件", due_date: "2026-12-01" }],
+      milestones: [{ title: "收到 X 文件", due_date: "2099-12-01" }],
       events: [],
-      dates: [{ task_id: "task-stability", due_date: "2026-12-31", reason: "收到文件後審查" }],
+      dates: [{ task_id: "task-stability", due_date: "2099-12-31", reason: "收到文件後審查" }],
       fallback: false,
     });
   });
