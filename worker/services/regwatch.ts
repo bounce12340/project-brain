@@ -150,3 +150,6 @@ export async function processRegwatchDraftBatch(
   }
   return { processed, skipped: input.ids.length - processed };
 }
+
+/** 法規重點上限：完整基準的整理（含產品別表格）常超過數千字；設上限只為擋住異常大的內容。 */
+export const KEY_POINTS_MAX = 20_000;

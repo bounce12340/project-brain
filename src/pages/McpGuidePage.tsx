@@ -15,7 +15,7 @@ interface Client { id: string; name: string; intro: string; steps?: readonly str
 /** 工具名稱、是否需要「新增與修改」權限；說明文字在 MCP_GUIDE 裡依語言給。 */
 export const GUIDE_TOOLS: ReadonlyArray<readonly [string, boolean]> = [
   ["search", false], ["fetch", false], ["list_projects", false], ["get_project", false], ["list_my_work", false],
-  ["list_todos", false], ["list_meetings", false], ["search_contacts", false], ["list_regulations", false], ["create_regulation", true], ["web_search", false], ["web_fetch", false],
+  ["list_todos", false], ["list_meetings", false], ["search_contacts", false], ["list_regulations", false], ["create_regulation", true], ["update_regulation", true], ["web_search", false], ["web_fetch", false],
   ["add_progress_update", true], ["create_task", true], ["update_task", true], ["add_subtask", true], ["update_subtask", true], ["delete_subtask", true], ["add_milestone", true], ["update_milestone", true],
   ["update_project_background", true], ["update_project_settings", true], ["delete_task", true], ["delete_milestone", true], ["add_stage", true], ["rename_stage", true], ["reorder_stages", true], ["delete_stage", true], ["create_todo", true], ["update_todo", true], ["create_meeting", true], ["update_meeting", true],
 ];
@@ -125,6 +125,7 @@ export const MCP_GUIDE = {
       search_contacts: "依姓名、公司／醫院、部門、Email 搜尋聯絡人",
       list_regulations: "以關鍵字與年份查詢已發布法規",
       create_regulation: "把新公告整理成法規動態（存成待審草稿，核准後才發布）",
+      update_regulation: "修改既有法規動態的重點、標題或來源連結（僅 RA/PV 組與管理員）",
       web_search: "上網搜尋法規公告、競品或文獻（DeepSeek 搜尋，可限定網站與日期）",
       web_fetch: "讀取一個網頁的全文",
       add_progress_update: "以你的名義新增進度紀錄",
@@ -278,6 +279,7 @@ export const MCP_GUIDE = {
       search_contacts: "Search contacts by name, company or hospital, department or email",
       list_regulations: "Search published regulations by keyword and year",
       create_regulation: "Add an announcement to regulatory updates (saved as a draft for review)",
+      update_regulation: "Edit an existing regulatory update's key points, title or source link (RA/PV and admins only)",
       web_search: "Search the web for announcements, competitors or literature (DeepSeek search; filter by site and date)",
       web_fetch: "Read one web page in full",
       add_progress_update: "Post a progress update under your name",

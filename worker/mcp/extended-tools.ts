@@ -3,6 +3,7 @@ import { AiQuotaError, chargeAiCall, companyGroupIds } from "../services/ai-tena
 import { COURSE_CATEGORIES, MEETING_TEXT_FIELDS } from "../routes/meetings";
 import { ToolError, type McpTool, type JsonSchema } from "./protocol";
 import type { ToolContext } from "./tools";
+import { KEY_POINTS_MAX } from "../services/regwatch";
 import { webFetch, webSearch, webSearchEndpoint, WebSearchError, WEB_SEARCH_MAX_RESULTS } from "../services/web-search";
 
 interface Helpers {
@@ -184,7 +185,7 @@ export function extendedTools(helpers: Helpers): McpTool<ToolContext>[] {
         product_line: { type: "string", enum: REG_PRODUCT_LINES, description: "產品線" },
         entry_type: { type: "string", enum: ["announcement", "meeting"], description: "announcement＝法規公告（預設）；meeting＝外部會議" },
         category: string(50, "分類短標籤，例如「上市後變更」「指引」"),
-        key_points: string(5_000, "重點（Markdown 條列，繁體中文，含文號與生效日；只寫來源文件載明的事實）"),
+        key_points: string(KEY_POINTS_MAX, "重點（Markdown，繁體中文，含文號與生效日；只寫來源文件載明的事實）"),
         link: { ...string(500), pattern: "^https?://" },
       }, ["title", "entry_date", "product_line"]),
       async run(args, ctx) {
@@ -196,6 +197,31 @@ export function extendedTools(helpers: Helpers): McpTool<ToolContext>[] {
         });
         await helpers.audit(ctx, "create_regulation", "reg_entry", id, `新增法規動態草稿「${title}」`);
         return { ok: true, id, status: "待審草稿", next: "請在艾爾水晶「法規動態 → 待審核」檢查內容後核准；核准前一般清單看不到。", url: new URL("/regwatch?view=drafts", ctx.baseUrl).href };
+      },
+    },
+    {
+      name: "update_regulation", title: "修改法規動態", write: true, idempotent: true,
+      description: "Change an existing regulatory update (法規動態): title, announcement date, product line, type, category, key points or source link. Only the fields you pass change; pass an empty string to clear category, key_points or link. A new key_points replaces the old text entirely; it is Markdown (headings, lists, bold, tables and links render on the website). Only RA/PV members and admins may edit, as on the website, and only entries of their own company. Published entries stay published and drafts stay drafts. Get ids from list_regulations (published) or create_regulation (drafts).",
+      inputSchema: schema({
+        regulation_id: { ...identifier },
+        title: { ...string(200), minLength: 1 },
+        entry_date: { ...date, description: "公告／發文日期（YYYY-MM-DD），不是生效日" },
+        product_line: { type: "string", enum: REG_PRODUCT_LINES, description: "產品線" },
+        entry_type: { type: "string", enum: ["announcement", "meeting"] },
+        category: string(50, "分類短標籤；空字串代表清除"),
+        key_points: string(KEY_POINTS_MAX, "新的重點全文（取代舊內容）；空字串代表清除"),
+        link: { ...string(500), pattern: "^(https?://.*)?$", description: "來源網址；空字串代表清除" },
+      }, ["regulation_id"]),
+      async run(args, ctx) {
+        const { regulation_id: rawId, ...fields } = args;
+        const id = text(rawId);
+        if (!Object.keys(fields).length) throw new ToolError("沒有要修改的欄位");
+        if (fields.entry_date !== undefined) checkDate(fields.entry_date);
+        // 權限、公司範圍、連結格式、字數上限都由網站的 PATCH /api/regwatch/:id 判斷，與網站上編輯完全一致。
+        const result = await ctx.api.send<{ title: string; status: string }>("PATCH", `/api/regwatch/${encodeURIComponent(id)}`, fields);
+        const changed = Object.keys(fields);
+        await helpers.audit(ctx, "update_regulation", "reg_entry", id, `修改法規動態「${result.title}」（${changed.join("、")}）`);
+        return { ok: true, id, title: result.title, status: result.status === "draft" ? "待審草稿" : "已發布", changed, url: new URL(result.status === "draft" ? "/regwatch?view=drafts" : "/regwatch", ctx.baseUrl).href };
       },
     },
     {

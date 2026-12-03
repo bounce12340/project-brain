@@ -46,7 +46,7 @@ codex mcp login project-brain --scopes mcp:read,mcp:write --oauth-client-registr
 | 個人待辦 | `list_todos`、`create_todo`、`update_todo` |
 | 看板欄位 | `add_stage`、`rename_stage`、`reorder_stages`、`delete_stage` |
 | 會議與外訓 | `list_meetings`、`create_meeting`、`update_meeting` |
-| 聯絡人與已發布法規 | `search_contacts`、`list_regulations`、`create_regulation` |
+| 聯絡人與已發布法規 | `search_contacts`、`list_regulations`、`create_regulation`、`update_regulation` |
 | 網路搜尋（DeepSeek，僅站內 AI 小幫手） | `web_search`、`web_fetch` |
 
 公開說明頁：[連接器說明](https://projects.uic-ai.com/connector)、[隱私權政策](https://projects.uic-ai.com/privacy)。依 Claude 連接器目錄的審查標準設計：每個工具都有 title 與 readOnlyHint／destructiveHint（修改或刪除既有資料的工具標 destructive），描述只說明工具做什麼；送審資料見 [docs/claude-directory-submission.md](docs/claude-directory-submission.md)。
