@@ -8,14 +8,14 @@ import { createMemoryKV } from "./helpers/memory-kv";
 
 const BASE = "https://brain.test";
 let env: Env;
-let stored: Map<string, Uint8Array>;
+let stored: Map<string, ArrayBuffer>;
 const ctx = { waitUntil: () => undefined, passThroughOnException: () => undefined, props: {} } as unknown as ExecutionContext;
 const sessions: Record<string, string> = {};
 
 function memoryR2() {
   return {
     put: async (key: string, value: Blob | ArrayBuffer | ReadableStream) => {
-      const bytes = value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(await new Response(value).arrayBuffer());
+      const bytes = value instanceof Blob ? await value.arrayBuffer() : value instanceof ArrayBuffer ? value : await new Response(value).arrayBuffer();
       stored.set(key, bytes);
     },
     get: async (key: string) => stored.has(key) ? { body: new Blob([stored.get(key)!]).stream(), size: stored.get(key)!.byteLength, httpEtag: "\"e\"" } : null,
