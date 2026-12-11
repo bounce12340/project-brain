@@ -282,3 +282,83 @@ v7Routes.post("/regwatch/batch", async (c) => {
   await writeAudit(c.env.DB, user, "regwatch_ai_import", "reg_entry", created > 0 && fileId ? fileId : "batch", `AI 匯入法規動態：created=${created}, skipped=${skipped}, files=${created > 0 ? savedFiles.length : 0}`);
   return c.json({ created, skipped, entry_ids: createdEntryIds, file_id: created > 0 ? fileId : null, file_ids: created > 0 ? savedFiles.map((file) => file.id) : [] });
 });
+
+/** 一筆法規動態最多掛幾個附件（含 AI 匯入時帶進來的）。 */
+const maxEntryFiles = 10;
+
+/** 上傳的 PDF 必須真的是 PDF（開頭 %PDF-），不能只靠副檔名；TXT 必須是 UTF-8 文字。 */
+async function contentMatchesExtension(file: File): Promise<boolean> {
+  const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+  if (/\.pdf$/i.test(file.name)) return String.fromCharCode(...head) === "%PDF-";
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function regwatchEntryForFiles(db: D1Database, id: string, companyId: string) {
+  return db.prepare("SELECT id,title,file_id FROM reg_entries WHERE id=? AND company_id=?").bind(id, companyId).first<{ id: string; title: string; file_id: string | null }>();
+}
+
+/** 既有法規動態補上附件（PDF／TXT）。權限與編輯法規動態相同：RA/PV 組與管理員，只限自己公司的條目。 */
+v7Routes.post("/regwatch/:id/files", async (c) => {
+  const user = c.get("user");
+  if (!canManageRegwatch(user)) return c.json({ error: "僅 RA/PV 組成員與管理員可維護法規動態" }, 403);
+  const entry = await regwatchEntryForFiles(c.env.DB, c.req.param("id"), user.company_id);
+  if (!entry) return c.json({ error: "找不到法規動態" }, 404);
+  if (!(c.req.header("content-type") ?? "").includes("multipart/form-data")) return c.json({ error: "請上傳檔案" }, 422);
+  const form = await c.req.raw.formData();
+  const files = [...form.getAll("files"), ...form.getAll("file")].filter((value): value is File => value instanceof File && value.size > 0);
+  if (!files.length) return c.json({ error: "請選擇要上傳的檔案" }, 422);
+  try { validateSourceFiles(files); }
+  catch (error) {
+    const code = error instanceof Error ? error.message : "";
+    if (code === "TOO_MANY_FILES") return c.json({ error: `一次最多上傳 ${maxFiles} 個檔案` }, 422);
+    if (code === "FILE_TOO_LARGE") return c.json({ error: "單一檔案不可超過 10 MB" }, 422);
+    if (code === "FILES_TOO_LARGE") return c.json({ error: "檔案總量不可超過 25 MB" }, 422);
+    return c.json({ error: "附件須為 .pdf 或 .txt" }, 422);
+  }
+  for (const file of files) if (!(await contentMatchesExtension(file))) return c.json({ error: `「${safeFilename(file.name)}」的內容與副檔名不符，請確認是 PDF 或純文字檔` }, 422);
+  const existing = await c.env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(position),-1) AS last FROM reg_entry_files WHERE entry_id=?").bind(entry.id).first<{ n: number; last: number }>();
+  const legacy = entry.file_id && !(await c.env.DB.prepare("SELECT 1 AS found FROM reg_entry_files WHERE entry_id=? AND file_id=?").bind(entry.id, entry.file_id).first()) ? 1 : 0;
+  if ((existing?.n ?? 0) + legacy + files.length > maxEntryFiles) return c.json({ error: `每筆法規動態最多 ${maxEntryFiles} 個附件` }, 422);
+  const saved: Array<{ id: string; storageKey: string }> = [];
+  try {
+    for (const file of files) saved.push(await saveSourceFile(c.env, user.id, file));
+    const start = (existing?.last ?? -1) + 1;
+    await c.env.DB.batch(saved.map((file, index) => c.env.DB.prepare("INSERT INTO reg_entry_files (entry_id,file_id,position) VALUES (?,?,?)").bind(entry.id, file.id, start + index)));
+  } catch (error) {
+    await cleanupSourceFiles(c.env, saved);
+    throw error;
+  }
+  await c.env.DB.prepare("UPDATE reg_entries SET updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(entry.id).run();
+  const names = files.map((file) => safeFilename(file.name));
+  await writeAudit(c.env.DB, user, "regwatch_file_upload", "reg_entry", entry.id, `法規動態「${entry.title}」上傳附件：${names.join("、")}`);
+  return c.json({ files: saved.map((file, index) => ({ id: file.id, filename: names[index], size: files[index].size })) }, 201);
+});
+
+/** 移除法規動態的附件；檔案若不再被任何法規動態使用，連同儲存的檔案一起刪除。 */
+v7Routes.delete("/regwatch/:id/files/:fileId", async (c) => {
+  const user = c.get("user");
+  if (!canManageRegwatch(user)) return c.json({ error: "僅 RA/PV 組成員與管理員可維護法規動態" }, 403);
+  const entry = await regwatchEntryForFiles(c.env.DB, c.req.param("id"), user.company_id);
+  if (!entry) return c.json({ error: "找不到法規動態" }, 404);
+  const fileId = c.req.param("fileId");
+  const file = await c.env.DB.prepare("SELECT id,filename,storage_key FROM files WHERE id=? AND project_id IS NULL").bind(fileId).first<{ id: string; filename: string; storage_key: string }>();
+  const linked = file && (entry.file_id === fileId || await c.env.DB.prepare("SELECT 1 AS found FROM reg_entry_files WHERE entry_id=? AND file_id=?").bind(entry.id, fileId).first());
+  if (!file || !linked) return c.json({ error: "找不到附件" }, 404);
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM reg_entry_files WHERE entry_id=? AND file_id=?").bind(entry.id, fileId),
+    c.env.DB.prepare("UPDATE reg_entries SET file_id=CASE WHEN file_id=? THEN NULL ELSE file_id END, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(fileId, entry.id),
+  ]);
+  // AI 匯入時同一份原始檔可能掛在多筆法規動態上；還有人用就只解除這一筆的關聯。
+  const references = await c.env.DB.prepare("SELECT (SELECT COUNT(*) FROM reg_entry_files WHERE file_id=?) + (SELECT COUNT(*) FROM reg_entries WHERE file_id=?) AS value").bind(fileId, fileId).first<number>("value");
+  if (!references) {
+    await c.env.FILES.delete(file.storage_key);
+    await c.env.DB.prepare("DELETE FROM files WHERE id=?").bind(fileId).run();
+  }
+  await writeAudit(c.env.DB, user, "regwatch_file_delete", "reg_entry", entry.id, `法規動態「${entry.title}」移除附件：${file.filename}`);
+  return c.json({ ok: true, deleted_file: !references });
+});
