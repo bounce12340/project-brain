@@ -449,3 +449,50 @@ describe("取件模式（mailbox）", () => {
     await expect(tool("report_agent_run").run({ run_id: inbox.runs[0].run_id, kind: "result", content: "x" }, await toolCtx("intern"))).rejects.toThrow();
   });
 });
+
+describe("個人專用", () => {
+  it("只有建立者能派工；別人看不到、規則與排程都不能用", async () => {
+    // owner 是 prj_a 的負責人：建立 prj_a 專用、個人專用的 agent
+    const created = await post("owner", "/api/agents", { name: "我的 Grok", endpoint: "https://hooks.example.com/grok", project_id: "prj_a", personal: true });
+    expect(created.status).toBe(201);
+    const id = created.body.id;
+    expect((await request("owner", "/api/agents")).body.connections.find((item: { id: string }) => item.id === id)).toMatchObject({ personal: true, is_mine: true, can_dispatch: true });
+    // 同專案的其他成員看不到、不能派工
+    expect((await request("peer", "/api/agents")).body.connections.find((item: { id: string }) => item.id === id)).toBeUndefined();
+    expect((await request("peer", "/api/tasks/tsk_a/agent-runs")).body.agents.map((item: { id: string }) => item.id)).not.toContain(id);
+    expect((await post("peer", "/api/tasks/tsk_a/agent-runs", { agent_id: id, instruction: "x" })).status).toBe(404);
+    expect((await post("peer", "/api/tasks/tsk_a/agent-schedules", { agent_id: id, instruction: "x", frequency: "daily", time_of_day: "09:00" })).status).toBe(404);
+    expect((await post("peer", "/api/projects/prj_a/rules", { name: "x", trigger_type: "task_done", action_type: "call_agent", action_param_agent: id })).status).toBe(422);
+    // 管理員看得到（才能停用、刪除），但不能派工
+    const adminView = (await request("usr_admin", "/api/agents")).body.connections.find((item: { id: string }) => item.id === id);
+    expect(adminView).toMatchObject({ personal: true, is_mine: false, can_dispatch: false, can_manage: true });
+    expect((await post("usr_admin", "/api/tasks/tsk_a/agent-runs", { agent_id: id, instruction: "x" })).status).toBe(404);
+    // 管理員不能替建立者切換個人專用
+    expect((await patch("usr_admin", `/api/agents/${id}`, { personal: false })).status).toBe(403);
+    // 建立者自己可以派工
+    const { response } = await dispatch(id, "owner");
+    expect(response.status).toBe(202);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("把全公司共用的 agent 改成個人專用後，別人建的規則與排程到期時略過", async () => {
+    const agent = await createAgent();
+    const schedule = await post("owner", "/api/tasks/tsk_a/agent-schedules", { agent_id: agent.body.id, instruction: "x", frequency: "daily", time_of_day: "09:00" });
+    await post("owner", "/api/projects/prj_a/rules", { name: "完成派工", trigger_type: "task_done", action_type: "call_agent", action_param_agent: agent.body.id });
+    expect((await patch("usr_admin", `/api/agents/${agent.body.id}`, { personal: true })).status).toBe(200);
+    await env.DB.prepare("UPDATE agent_schedules SET next_run_at=? WHERE id=?").bind(new Date(Date.now() - 60_000).toISOString(), schedule.body.id).run();
+    expect(await runAgentScheduler(env, new Date())).toMatchObject({ scheduled: 0, skipped: 1 });
+    await patch("peer", "/api/tasks/tsk_a", { done: true });
+    expect(await one("SELECT COUNT(*) AS n FROM agent_runs")).toMatchObject({ n: 0 });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("個人專用的取件模式：收件匣與回報只有建立者能用", async () => {
+    const created = await post("owner", "/api/agents", { name: "我的 Duet", delivery: "mailbox", project_id: "prj_a", personal: true });
+    const { body: { id: runId } } = await post("owner", "/api/tasks/tsk_a/agent-runs", { agent_id: created.body.id, instruction: "x" });
+    expect((await request("owner", "/api/agent-inbox")).body.runs).toHaveLength(1);
+    expect((await request("peer", "/api/agent-inbox")).body.runs).toHaveLength(0);
+    expect((await post("peer", `/api/agent-runs/${runId}/report`, { kind: "progress", content: "x" })).status).toBe(404);
+    expect((await post("owner", `/api/agent-runs/${runId}/report`, { kind: "progress", content: "x" })).status).toBe(200);
+  });
+});

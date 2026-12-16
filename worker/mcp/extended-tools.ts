@@ -229,10 +229,10 @@ export function extendedTools(helpers: Helpers): McpTool<ToolContext>[] {
       description: "List the external agents (webhooks registered on the Agent platform) that can take work. Pass a project to get only the agents usable in that project (company-wide agents plus that project's own); disabled agents are left out. Use the id or exact name with dispatch_agent.",
       inputSchema: schema({ project }),
       async run(args, ctx) {
-        const { connections } = await ctx.api.get<{ connections: Array<{ id: string; name: string; project_id: string | null; project_name: string | null; enabled: boolean }> }>("/api/agents");
+        const { connections } = await ctx.api.get<{ connections: Array<{ id: string; name: string; project_id: string | null; project_name: string | null; enabled: boolean; can_dispatch: boolean; personal: boolean }> }>("/api/agents");
         const scoped = args.project === undefined ? null : await helpers.resolveProject(ctx, args.project);
-        const agents = connections.filter((item) => item.enabled && (!scoped || !item.project_id || item.project_id === scoped.id))
-          .map((item) => ({ id: item.id, name: item.name, scope: item.project_id ? `專案專用：${item.project_name ?? ""}` : "全公司共用" }));
+        const agents = connections.filter((item) => item.can_dispatch && (!scoped || !item.project_id || item.project_id === scoped.id))
+          .map((item) => ({ id: item.id, name: item.name, scope: `${item.project_id ? `專案專用：${item.project_name ?? ""}` : "全公司共用"}${item.personal ? "（個人專用）" : ""}` }));
         return { agents, count: agents.length, ...(scoped ? { project: scoped.name } : {}) };
       },
     },

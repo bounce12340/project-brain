@@ -13,7 +13,7 @@ const actionKeys: Record<string, TransKey> = { notify_user: "automation.action.n
 export function AutomationPanel({ data, metadata }: { data: ProjectDetail; metadata: Metadata | null }) {
   const { lang } = useLang(); const agentText = AGENT_TEXT[lang];
   const [agents, setAgents] = useState<Array<{ id: string; name: string }>>([]);
-  useEffect(() => { api<{ connections: Array<{ id: string; name: string; project_id: string | null; enabled: boolean }> }>("/agents").then((result) => setAgents(result.connections.filter((item) => item.enabled && (!item.project_id || item.project_id === data.project.id)))).catch(() => setAgents([])); }, [data.project.id]);
+  useEffect(() => { api<{ connections: Array<{ id: string; name: string; project_id: string | null; can_dispatch: boolean }> }>("/agents").then((result) => setAgents(result.connections.filter((item) => item.can_dispatch && (!item.project_id || item.project_id === data.project.id)))).catch(() => setAgents([])); }, [data.project.id]);
   const t = useT(); const [rules, setRules] = useState<AutomationRule[]>([]); const [canManage, setCanManage] = useState(false); const [error, setError] = useState(""); const [trigger, setTrigger] = useState("task_done"); const [action, setAction] = useState("notify_user");
   const load = () => api<{ rules: AutomationRule[]; can_manage: boolean }>(`/projects/${data.project.id}/rules`).then((result) => { setRules(result.rules); setCanManage(result.can_manage); });
   useEffect(() => { void load(); }, [data.project.id]);

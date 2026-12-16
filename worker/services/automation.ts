@@ -94,7 +94,7 @@ export async function runAutomationRules(
     } else if (rule.action_type === "call_agent" && rule.action_param_agent && event.taskId && options.env && rule.created_by) {
       const project = await db.prepare("SELECT p.company_id,t.title FROM projects p JOIN tasks t ON t.project_id=p.id WHERE p.id=? AND t.id=?").bind(projectId, event.taskId).first<{ company_id: string; title: string }>();
       const connection = project ? await db.prepare("SELECT * FROM agent_connections WHERE id=?").bind(rule.action_param_agent).first<AgentConnectionRow>() : null;
-      if (!project || !connection || !connectionUsableFor(connection, projectId, project.company_id)) continue;
+      if (!project || !connection || !connectionUsableFor(connection, projectId, project.company_id, rule.created_by)) continue;
       try {
         const runId = await createAgentRun(options.env, {
           companyId: project.company_id, connection, projectId, taskId: event.taskId, trigger: "rule", createdBy: rule.created_by,

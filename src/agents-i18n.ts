@@ -17,6 +17,7 @@ export const AGENT_TEXT = {
     delivery: "派送方式", deliveryWebhook: "Webhook（艾爾水晶主動呼叫）", deliveryMailbox: "取件模式（agent 經連接器自己取件）", mailboxBadge: "取件模式",
     mailboxHint: "適合不能被呼叫、但能使用艾爾水晶 MCP 連接器的 agent（例如 Claude Duet）。派給它的工作會放進收件匣，agent 用 list_agent_inbox 取件、report_agent_run 回報，權限與連接器登入的帳號相同。",
     mailboxWaiting: "等待取件",
+    personal: "個人專用（只有我能派工）", personalBadge: "個人專用", personalHint: "勾選後只有你自己能派工給這個 agent（手動、自動化規則、排程、AI 小幫手都一樣），範圍是你有編輯權的專案；其他人看不到它。",
     protocolTitle: "對接說明（給 agent 的開發者）",
     protocol: [
       "**派工**：艾爾水晶以 `POST` 呼叫 Webhook 網址，內容為 JSON：`event`、`run_id`、`project`、`task`、`instruction`、`requested_by`、`callback`。",
@@ -54,6 +55,7 @@ export const AGENT_TEXT = {
     delivery: "Delivery", deliveryWebhook: "Webhook (AirCrystal calls the agent)", deliveryMailbox: "Mailbox (the agent picks up work through the connector)", mailboxBadge: "Mailbox",
     mailboxHint: "For agents that can't be called but can use the AirCrystal MCP connector (e.g. Claude Duet). Work goes into an inbox; the agent picks it up with list_agent_inbox and reports with report_agent_run, with the permissions of the account signed in to the connector.",
     mailboxWaiting: "Waiting for pickup",
+    personal: "Personal (only I can dispatch)", personalBadge: "Personal", personalHint: "Only you can dispatch to this agent (manually, by rules, schedules or the AI assistant), in projects you can edit; others don't see it.",
     protocolTitle: "Integration guide (for agent developers)",
     protocol: [
       "**Dispatch**: AirCrystal sends a `POST` to the webhook URL with JSON: `event`, `run_id`, `project`, `task`, `instruction`, `requested_by`, `callback`.",
