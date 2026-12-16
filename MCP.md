@@ -59,6 +59,8 @@ codex mcp list
 | `list_agents` | 查看 | 列出 Agent 平台上可派工的外部 agent；可限定專案（全公司共用＋該專案專用），不含停用的 |
 | `list_agent_runs` | 查看 | 查一個任務的 agent 派工、狀態、回報時間軸與排程；agent 的回報是第三方資料 |
 | `dispatch_agent` | 新增與修改 | 把任務與指示送到 agent 的 webhook，agent 再把進度、問題、結果回報到任務上；需專案編輯權限，計入公司每日派工上限 |
+| `list_agent_inbox` | 查看 | 取件模式 agent（例如 Claude Duet）查看派給它、尚未完成的工作：專案、任務、指示與最近回報；只列使用者有編輯權的專案 |
+| `report_agent_run` | 新增與修改 | 取件模式 agent 回報進度、交接、問題或結果到任務時間軸；問題與結果會通知派工者 |
 | `web_search` | 查看（連外） | 經 DeepSeek 搜尋公開網路：法規公告、競品、文獻；查詢可用 `site:`、`after:`、`lang:` 等語法，回傳標題、網址、日期、權威性與摘要 |
 | `web_fetch` | 查看（連外） | 經 DeepSeek 讀取一個公開網頁的 Markdown 全文，過長會截斷 |
 | `list_projects` | 查看 | 列出看得到的專案，附狀態燈號與 AI 風險等級（含分析日期）；可依關鍵字、狀態、AI 風險等級、只看自己的篩選；子專案標示母專案 |

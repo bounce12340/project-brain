@@ -44,7 +44,7 @@ describe("工具設計", () => {
     for (const name of ["update_task", "update_subtask", "update_milestone", "rename_stage", "reorder_stages", "update_project_background", "update_project_settings", "update_todo", "update_meeting", "update_regulation", "delete_task", "delete_subtask", "delete_milestone", "delete_stage"]) {
       expect(hints[name], name).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     }
-    for (const name of ["add_progress_update", "create_task", "add_subtask", "add_milestone", "add_stage", "create_todo", "create_meeting", "create_regulation", "dispatch_agent"]) {
+    for (const name of ["add_progress_update", "create_task", "add_subtask", "add_milestone", "add_stage", "create_todo", "create_meeting", "create_regulation", "dispatch_agent", "report_agent_run"]) {
       expect(hints[name], name).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     }
     for (const tool of CONNECTOR_TOOLS.filter((item) => !item.write)) expect(hints[tool.name], tool.name).toMatchObject({ readOnlyHint: true, destructiveHint: false });

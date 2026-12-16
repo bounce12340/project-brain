@@ -15,7 +15,7 @@ interface Client { id: string; name: string; intro: string; steps?: readonly str
 /** 工具名稱、是否需要「新增與修改」權限；說明文字在 MCP_GUIDE 裡依語言給。 */
 export const GUIDE_TOOLS: ReadonlyArray<readonly [string, boolean]> = [
   ["search", false], ["fetch", false], ["list_projects", false], ["get_project", false], ["list_my_work", false],
-  ["list_todos", false], ["list_meetings", false], ["search_contacts", false], ["list_regulations", false], ["create_regulation", true], ["update_regulation", true], ["list_agents", false], ["list_agent_runs", false], ["dispatch_agent", true], ["web_search", false], ["web_fetch", false],
+  ["list_todos", false], ["list_meetings", false], ["search_contacts", false], ["list_regulations", false], ["create_regulation", true], ["update_regulation", true], ["list_agents", false], ["list_agent_runs", false], ["dispatch_agent", true], ["list_agent_inbox", false], ["report_agent_run", true], ["web_search", false], ["web_fetch", false],
   ["add_progress_update", true], ["create_task", true], ["update_task", true], ["add_subtask", true], ["update_subtask", true], ["delete_subtask", true], ["add_milestone", true], ["update_milestone", true],
   ["update_project_background", true], ["update_project_settings", true], ["delete_task", true], ["delete_milestone", true], ["add_stage", true], ["rename_stage", true], ["reorder_stages", true], ["delete_stage", true], ["create_todo", true], ["update_todo", true], ["create_meeting", true], ["update_meeting", true],
 ];
@@ -129,6 +129,8 @@ export const MCP_GUIDE = {
       list_agents: "列出可派工的外部 agent（可限定專案）",
       list_agent_runs: "查詢任務的 agent 派工、狀態與回報",
       dispatch_agent: "把任務派給外部 agent（需專案編輯權限，計入每日上限）",
+      list_agent_inbox: "取件模式 agent（例如 Claude Duet）查看派給它、尚未完成的工作",
+      report_agent_run: "取件模式 agent 回報進度、問題或結果到任務上",
       web_search: "上網搜尋法規公告、競品或文獻（DeepSeek 搜尋，可限定網站與日期）",
       web_fetch: "讀取一個網頁的全文",
       add_progress_update: "以你的名義新增進度紀錄",
@@ -286,6 +288,8 @@ export const MCP_GUIDE = {
       list_agents: "List external agents that can take work (optionally for one project)",
       list_agent_runs: "Show a task's agent runs, status and reports",
       dispatch_agent: "Hand a task to an external agent (needs project edit rights; counts toward the daily cap)",
+      list_agent_inbox: "For mailbox-mode agents (e.g. Claude Duet): list unfinished work dispatched to them",
+      report_agent_run: "For mailbox-mode agents: report progress, questions or results on the task",
       web_search: "Search the web for announcements, competitors or literature (DeepSeek search; filter by site and date)",
       web_fetch: "Read one web page in full",
       add_progress_update: "Post a progress update under your name",

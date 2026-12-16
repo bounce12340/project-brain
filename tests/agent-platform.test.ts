@@ -374,3 +374,78 @@ describe("AI 工具：list_agents、dispatch_agent、list_agent_runs", () => {
     await expect(tool("dispatch_agent").run({ task_id: "tsk_a", agent: "機密專用", instruction: "x" }, await toolCtx("owner"))).rejects.toThrow("沒有可用的 agent");
   });
 });
+
+describe("取件模式（mailbox）", () => {
+  const createMailbox = (as = "usr_admin", extra: Record<string, unknown> = {}) => post(as, "/api/agents", { name: "Duet", delivery: "mailbox", ...extra });
+  const userRow = async (id: string) => ({ ...(await one("SELECT u.id,u.email,u.name,u.role,u.group_id,g.name AS group_name,g.type AS group_type,g.company_id,c.name AS company_name FROM users u JOIN groups g ON g.id=u.group_id JOIN companies c ON c.id=g.company_id WHERE u.id=?", id)), must_change_password: 0 }) as unknown as AuthUser;
+  const toolCtx = async (id: string): Promise<ToolContext> => { const user = await userRow(id); return { user, db: env.DB, baseUrl: BASE, clientName: "Claude", api: internalApi(env, undefined, user) }; };
+  const tool = (name: string) => MCP_TOOLS.find((item) => item.name === name)!;
+
+  it("建立：不用網址、沒有簽章金鑰；只能改名稱與啟用狀態", async () => {
+    const created = await createMailbox();
+    expect(created.status).toBe(201);
+    expect(created.body.signing_secret).toBeUndefined();
+    const listed = (await request("peer", "/api/agents")).body.connections.find((item: { id: string }) => item.id === created.body.id);
+    expect(listed).toMatchObject({ delivery: "mailbox", endpoint: null });
+    expect((await patch("usr_admin", `/api/agents/${created.body.id}`, { endpoint: "https://x.example.com/h" })).status).toBe(422);
+    expect((await patch("usr_admin", `/api/agents/${created.body.id}`, { rotate_signing_secret: true })).status).toBe(422);
+    expect((await patch("usr_admin", `/api/agents/${created.body.id}`, { name: "Claude Duet" })).status).toBe(200);
+    expect(await one("SELECT name,delivery FROM agent_connections WHERE id=?", created.body.id)).toMatchObject({ name: "Claude Duet", delivery: "mailbox" });
+  });
+
+  it("派工放進收件匣、不呼叫外部網址；排程器不會重送", async () => {
+    const agent = await createMailbox();
+    const dispatched = await post("owner", "/api/tasks/tsk_a/agent-runs", { agent_id: agent.body.id, instruction: "整理規格表" });
+    expect(dispatched.status).toBe(202);
+    expect(calls).toHaveLength(0);
+    const run = await one("SELECT * FROM agent_runs WHERE id=?", dispatched.body.id);
+    expect(run).toMatchObject({ status: "sent", attempts: 1 });
+    expect(await one("SELECT content FROM agent_run_events WHERE run_id=? AND kind='dispatch'", dispatched.body.id)).toMatchObject({ content: expect.stringContaining("收件匣") });
+    expect(await runAgentScheduler(env, new Date(Date.now() + 3_600_000))).toMatchObject({ sent: 0 });
+    expect(calls).toHaveLength(0);
+    expect((await request("owner", "/api/tasks/tsk_a/agent-runs")).body.runs[0]).toMatchObject({ delivery: "mailbox", status: "sent" });
+  });
+
+  it("收件匣只列有編輯權的專案；回報會更新狀態並通知派工者", async () => {
+    const agent = await createMailbox();
+    const { body: { id: runId } } = await post("owner", "/api/tasks/tsk_a/agent-runs", { agent_id: agent.body.id, instruction: "整理規格表" });
+    const inbox = await request("peer", "/api/agent-inbox?agent=Duet");
+    expect(inbox.body.runs).toHaveLength(1);
+    expect(inbox.body.runs[0]).toMatchObject({ run_id: runId, agent: "Duet", instruction: "整理規格表", requested_by: "負責人", task: { title: "整理 CMC 文件", description: "依 ICH M4Q" } });
+    expect((await request("intern", "/api/agent-inbox")).body.runs).toHaveLength(0);
+    expect((await request("b_admin", "/api/agent-inbox")).body.runs).toHaveLength(0);
+    expect((await request("peer", "/api/agent-inbox?agent=別的")).body.runs).toHaveLength(0);
+
+    expect((await post("intern", `/api/agent-runs/${runId}/report`, { kind: "progress", content: "x" })).status).toBe(404);
+    expect((await post("b_admin", `/api/agent-runs/${runId}/report`, { kind: "progress", content: "x" })).status).toBe(404);
+    expect((await post("peer", `/api/agent-runs/${runId}/report`, { kind: "nope", content: "x" })).status).toBe(422);
+    expect((await post("peer", `/api/agent-runs/${runId}/report`, { kind: "progress", content: "處理中" })).body).toMatchObject({ status: "in_progress" });
+    expect((await post("peer", `/api/agent-runs/${runId}/report`, { kind: "result", content: "## 完成" })).body).toMatchObject({ status: "done" });
+    expect(await one("SELECT status,completed_at FROM agent_runs WHERE id=?", runId)).toMatchObject({ status: "done", completed_at: expect.any(String) });
+    expect(await one("SELECT COUNT(*) AS n FROM notifications WHERE user_id='owner' AND type='agent_run'")).toMatchObject({ n: 1 });
+    expect(await one("SELECT COUNT(*) AS n FROM audit_log WHERE action='agent_run_report' AND entity_id=?", runId)).toMatchObject({ n: 2 });
+    // 完成後不再出現在收件匣
+    expect((await request("peer", "/api/agent-inbox")).body.runs).toHaveLength(0);
+  });
+
+  it("webhook 的派工不能經連接器回報；取消後回報被拒", async () => {
+    const webhook = await createAgent();
+    const { response } = await dispatch(webhook.body.id);
+    expect((await post("owner", `/api/agent-runs/${response.body.id}/report`, { kind: "progress", content: "x" })).status).toBe(409);
+    const mailbox = await createMailbox();
+    const { body: { id: runId } } = await post("owner", "/api/tasks/tsk_a/agent-runs", { agent_id: mailbox.body.id, instruction: "x" });
+    await post("owner", `/api/agent-runs/${runId}/cancel`, {});
+    expect((await post("owner", `/api/agent-runs/${runId}/report`, { kind: "progress", content: "x" })).status).toBe(409);
+  });
+
+  it("AI 工具：list_agent_inbox、report_agent_run", async () => {
+    const agent = await createMailbox();
+    await post("owner", "/api/tasks/tsk_a/agent-runs", { agent_id: agent.body.id, instruction: "請摘要" });
+    const inbox = await tool("list_agent_inbox").run({ agent: "Duet" }, await toolCtx("peer")) as { runs: Array<{ run_id: string }>; count: number };
+    expect(inbox.count).toBe(1);
+    const reported = await tool("report_agent_run").run({ run_id: inbox.runs[0].run_id, kind: "question", content: "要用哪一版規格？" }, await toolCtx("peer")) as { status: string };
+    expect(reported.status).toBe("waiting");
+    expect(await one("SELECT COUNT(*) AS n FROM audit_log WHERE action='mcp_report_agent_run'")).toMatchObject({ n: 1 });
+    await expect(tool("report_agent_run").run({ run_id: inbox.runs[0].run_id, kind: "result", content: "x" }, await toolCtx("intern"))).rejects.toThrow();
+  });
+});

@@ -14,6 +14,9 @@ export const AGENT_TEXT = {
     enabled: "啟用中", disabled: "已停用", enable: "啟用", disable: "停用", edit: "編輯", rotate: "重設簽章金鑰", rotateConfirm: "重設後舊的簽章金鑰立即失效，agent 那邊要換成新的。確定重設？",
     remove: "刪除", removeConfirm: "刪除 agent「{name}」？過去的派工紀錄會保留。", empty: "還沒有 agent。", companyWide: "全公司共用", projectOnly: "專案專用",
     createdBy: "建立者", hasAuth: "已設定驗證標頭",
+    delivery: "派送方式", deliveryWebhook: "Webhook（艾爾水晶主動呼叫）", deliveryMailbox: "取件模式（agent 經連接器自己取件）", mailboxBadge: "取件模式",
+    mailboxHint: "適合不能被呼叫、但能使用艾爾水晶 MCP 連接器的 agent（例如 Claude Duet）。派給它的工作會放進收件匣，agent 用 list_agent_inbox 取件、report_agent_run 回報，權限與連接器登入的帳號相同。",
+    mailboxWaiting: "等待取件",
     protocolTitle: "對接說明（給 agent 的開發者）",
     protocol: [
       "**派工**：艾爾水晶以 `POST` 呼叫 Webhook 網址，內容為 JSON：`event`、`run_id`、`project`、`task`、`instruction`、`requested_by`、`callback`。",
@@ -48,6 +51,9 @@ export const AGENT_TEXT = {
     enabled: "Enabled", disabled: "Disabled", enable: "Enable", disable: "Disable", edit: "Edit", rotate: "Rotate signing secret", rotateConfirm: "The old signing secret stops working immediately and the agent must switch to the new one. Rotate?",
     remove: "Delete", removeConfirm: "Delete agent \"{name}\"? Past runs are kept.", empty: "No agents yet.", companyWide: "Whole company", projectOnly: "Project only",
     createdBy: "Created by", hasAuth: "Auth header set",
+    delivery: "Delivery", deliveryWebhook: "Webhook (AirCrystal calls the agent)", deliveryMailbox: "Mailbox (the agent picks up work through the connector)", mailboxBadge: "Mailbox",
+    mailboxHint: "For agents that can't be called but can use the AirCrystal MCP connector (e.g. Claude Duet). Work goes into an inbox; the agent picks it up with list_agent_inbox and reports with report_agent_run, with the permissions of the account signed in to the connector.",
+    mailboxWaiting: "Waiting for pickup",
     protocolTitle: "Integration guide (for agent developers)",
     protocol: [
       "**Dispatch**: AirCrystal sends a `POST` to the webhook URL with JSON: `event`, `run_id`, `project`, `task`, `instruction`, `requested_by`, `callback`.",
