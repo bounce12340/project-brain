@@ -205,7 +205,7 @@ v2Routes.post("/projects/:id/rules", async (c) => {
   const actionAgent = action === "call_agent" ? optionalString(body, "action_param_agent") : null;
   if (action === "call_agent") {
     const connection = actionAgent ? await c.env.DB.prepare("SELECT * FROM agent_connections WHERE id=? AND company_id=?").bind(actionAgent, user.company_id).first<AgentConnectionRow>() : null;
-    if (!connection || !connectionUsableFor(connection, projectId, user.company_id)) return c.json({ error: "請選擇這個專案可用的 agent" }, 422);
+    if (!connection || !connectionUsableFor(connection, projectId, user.company_id, user.id)) return c.json({ error: "請選擇這個專案可用的 agent" }, 422);
   }
   const ruleId = createId("rule");
   await c.env.DB.prepare("INSERT INTO automation_rules (id,project_id,name,trigger_type,trigger_param,action_type,action_param_user,action_param_text,action_param_agent,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)")

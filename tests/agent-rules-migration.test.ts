@@ -52,3 +52,17 @@ describe("migration 0039：取件模式", () => {
     expect(() => raw.exec("INSERT INTO agent_connections (id,company_id,name,endpoint_url,signing_secret_ciphertext,created_by,delivery) VALUES ('a2','co_uic','x','','','usr_admin','email')")).toThrow();
   });
 });
+
+describe("migration 0040：個人專用", () => {
+  it("既有 agent 預設不是個人專用；只接受 0 或 1", () => {
+    const raw = new DatabaseSync(":memory:");
+    raw.exec("PRAGMA foreign_keys = ON");
+    const dir = new URL("../migrations/", import.meta.url);
+    const files = readdirSync(dir).filter((name) => name.endsWith(".sql")).sort();
+    for (const file of files.filter((name) => name < "0040")) applyMigration(raw, file, readFileSync(new URL(file, dir), "utf8"));
+    raw.exec("INSERT INTO agent_connections (id,company_id,name,endpoint_url,signing_secret_ciphertext,created_by) VALUES ('a1','co_uic','agent','https://x.example/h','v1:x','usr_admin')");
+    for (const file of files.filter((name) => name >= "0040")) applyMigration(raw, file, readFileSync(new URL(file, dir), "utf8"));
+    expect(raw.prepare("SELECT personal FROM agent_connections WHERE id='a1'").get()).toEqual({ personal: 0 });
+    expect(() => raw.exec("UPDATE agent_connections SET personal=2 WHERE id='a1'")).toThrow();
+  });
+});

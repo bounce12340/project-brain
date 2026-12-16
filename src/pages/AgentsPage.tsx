@@ -10,6 +10,7 @@ const RichMarkdown = lazy(() => import("../components/RichMarkdown"));
 
 export interface AgentConnection {
   id: string; name: string; kind: string; delivery: "webhook" | "mailbox"; project_id: string | null; project_name: string | null; enabled: boolean;
+  personal: boolean; is_mine: boolean; can_dispatch: boolean;
   endpoint: string | null; auth_header_name: string | null; has_auth_header: boolean; created_by_name: string | null; can_manage: boolean;
 }
 interface AgentList { connections: AgentConnection[]; can_create_company_wide: boolean; manageable_projects: Array<{ id: string; name: string }>; configured: boolean }
@@ -64,6 +65,7 @@ export function AgentsPage() {
             <span className={`badge ${item.enabled ? "border-ok text-ok" : ""}`}>{item.enabled ? text.enabled : text.disabled}</span>
             <span className="badge">{item.project_id ? `${text.projectOnly}：${item.project_name ?? ""}` : text.companyWide}</span>
             {item.delivery === "mailbox" && <span className="badge">{text.mailboxBadge}</span>}
+            {item.personal && <span className="badge border-gold-dim">{text.personalBadge}{item.is_mine ? "" : `：${item.created_by_name ?? ""}`}</span>}
             {item.has_auth_header && <span className="badge">{text.hasAuth}{item.auth_header_name ? `（${item.auth_header_name}）` : ""}</span>}
             {item.created_by_name && <span className="badge">{text.createdBy}：{item.created_by_name}</span>}
           </div>
@@ -101,6 +103,7 @@ function AgentForm({ item, data, onClose, onSaved }: { item: AgentConnection | n
     const form = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
     const body: Record<string, unknown> = mailbox ? { name: form.name } : { name: form.name, endpoint: form.endpoint, auth_header_name: form.auth_header_name.trim() || null };
     if (!item) body.delivery = delivery;
+    if (!item || item.is_mine) body.personal = form.personal === "on";
     if (!mailbox && form.auth_header_value) body.auth_header_value = form.auth_header_value;
     if (!item) body.project_id = form.scope || null;
     setBusy(true); setError("");
@@ -123,6 +126,7 @@ function AgentForm({ item, data, onClose, onSaved }: { item: AgentConnection | n
           {data.can_create_company_wide && <option value="">{text.scopeCompany}</option>}
           {data.manageable_projects.map((project) => <option key={project.id} value={project.id}>{text.scopeProject}{project.name}</option>)}
         </select></div>}
+        {(!item || item.is_mine) && <div><label className="flex items-start gap-2 text-sm"><input type="checkbox" name="personal" defaultChecked={item?.personal ?? false} /><span>{text.personal}</span></label><p className="mt-1 text-xs text-star-dim">{text.personalHint}</p></div>}
         {mailbox && <p className="rounded-card border border-nexus-line p-3 text-xs text-star-dim">{text.mailboxHint}</p>}
         {!mailbox && <><div><label className="label" htmlFor="agent-endpoint">{text.endpoint}</label><input id="agent-endpoint" className="w-full" name="endpoint" type="url" placeholder="https://" defaultValue={item?.endpoint ?? ""} required /><p className="mt-1 text-xs text-star-dim">{text.endpointHint}</p></div>
 

@@ -98,7 +98,7 @@ export type AgentDelivery = "webhook" | "mailbox";
 export interface AgentConnectionRow {
   id: string; company_id: string; project_id: string | null; name: string; kind: string; delivery: AgentDelivery; endpoint_url: string;
   auth_header_name: string | null; auth_header_ciphertext: string | null; signing_secret_ciphertext: string;
-  enabled: number; created_by: string; created_at: string; updated_at: string;
+  enabled: number; personal: number; created_by: string; created_at: string; updated_at: string;
 }
 
 /** 全公司共用的連結只有公司管理員能管；專案專用的連結由專案負責人或管理員管理。 */
@@ -109,8 +109,10 @@ export function canManageAgentConnection(user: AuthUser, connection: Pick<AgentC
 }
 
 /** 這個連結能不能拿來替這個專案派工：同公司、啟用中、全公司共用或就是這個專案的。 */
-export function connectionUsableFor(connection: Pick<AgentConnectionRow, "company_id" | "project_id" | "enabled">, projectId: string, companyId: string): boolean {
-  return connection.company_id === companyId && connection.enabled === 1 && (connection.project_id === null || connection.project_id === projectId);
+/** 能不能派工：同公司、啟用中、範圍涵蓋這個專案；個人專用的只有建立者本人（requesterId）能派。 */
+export function connectionUsableFor(connection: Pick<AgentConnectionRow, "company_id" | "project_id" | "enabled" | "personal" | "created_by">, projectId: string, companyId: string, requesterId: string): boolean {
+  return connection.company_id === companyId && connection.enabled === 1 && (connection.project_id === null || connection.project_id === projectId)
+    && (connection.personal !== 1 || connection.created_by === requesterId);
 }
 
 // ---------- 每日上限 ----------
@@ -250,7 +252,7 @@ export async function dispatchAgentRun(env: Env, runId: string, fetcher?: typeof
     .first<{ id: string; company_id: string; connection_id: string | null; project_id: string; task_id: string | null; instruction: string; created_at: string; created_by: string; project_name: string; requester_name: string | null }>();
   if (!run) return { ok: false, error: "not_queued" };
   const connection = run.connection_id ? await env.DB.prepare("SELECT * FROM agent_connections WHERE id=? AND company_id=?").bind(run.connection_id, run.company_id).first<AgentConnectionRow>() : null;
-  if (!connection || !connectionUsableFor(connection, run.project_id, run.company_id)) {
+  if (!connection || !connectionUsableFor(connection, run.project_id, run.company_id, run.created_by)) {
     await env.DB.prepare("UPDATE agent_runs SET status='failed',last_error=?,updated_at=CURRENT_TIMESTAMP,completed_at=CURRENT_TIMESTAMP WHERE id=?").bind("agent 已停用或已刪除", run.id).run();
     await addRunEvent(env.DB, run.id, "system", "error", "派工失敗：agent 已停用或已刪除");
     return { ok: false, error: "agent 已停用或已刪除" };
@@ -324,8 +326,8 @@ export async function runAgentScheduler(env: Env, now: Date = new Date()): Promi
   for (const schedule of due) {
     // 先推進下次時間，就算這次失敗也不會每 10 分鐘重複觸發。
     await env.DB.prepare("UPDATE agent_schedules SET next_run_at=?,last_run_at=? WHERE id=?").bind(nextScheduleRun(schedule, now), now.toISOString(), schedule.id).run();
-    const connection = await env.DB.prepare("SELECT id,name,company_id,project_id,enabled FROM agent_connections WHERE id=?").bind(schedule.connection_id).first<Pick<AgentConnectionRow, "id" | "name" | "company_id" | "project_id" | "enabled">>();
-    if (!schedule.task_exists || !connection || !connectionUsableFor(connection, schedule.project_id, schedule.company_id)) { skipped += 1; continue; }
+    const connection = await env.DB.prepare("SELECT id,name,company_id,project_id,enabled,personal,created_by FROM agent_connections WHERE id=?").bind(schedule.connection_id).first<Pick<AgentConnectionRow, "id" | "name" | "company_id" | "project_id" | "enabled" | "personal" | "created_by">>();
+    if (!schedule.task_exists || !connection || !connectionUsableFor(connection, schedule.project_id, schedule.company_id, schedule.created_by)) { skipped += 1; continue; }
     try {
       const runId = await createAgentRun(env, { companyId: schedule.company_id, connection, projectId: schedule.project_id, taskId: schedule.task_id, trigger: "schedule", instruction: schedule.instruction, createdBy: schedule.created_by });
       await dispatchAgentRun(env, runId);

@@ -23,11 +23,12 @@ async function projectAccessFor(db: D1Database, projectId: string | null, user: 
 }
 
 /** 回給畫面的連結資料：金鑰一律不回；網址可能本身就是機密（很多 webhook 網址即憑證），只給管理者看完整網址。 */
-function publicConnection(row: AgentConnectionRow & { project_name?: string | null; created_by_name?: string | null }, canManage: boolean) {
+function publicConnection(row: AgentConnectionRow & { project_name?: string | null; created_by_name?: string | null }, canManage: boolean, viewerId: string) {
   return {
     id: row.id, name: row.name, kind: row.kind, delivery: row.delivery, project_id: row.project_id, project_name: row.project_name ?? null, enabled: row.enabled === 1,
     endpoint: row.delivery === "mailbox" ? null : canManage ? row.endpoint_url : new URL(row.endpoint_url).hostname,
     auth_header_name: canManage ? row.auth_header_name : null, has_auth_header: Boolean(row.auth_header_ciphertext),
+    personal: row.personal === 1, is_mine: row.created_by === viewerId, can_dispatch: row.enabled === 1 && (row.personal !== 1 || row.created_by === viewerId),
     created_by_name: row.created_by_name ?? null, created_at: row.created_at, updated_at: row.updated_at, can_manage: canManage,
   };
 }
@@ -45,7 +46,10 @@ agentRoutes.get("/agents", async (c) => {
     const access = await projectAccessFor(c.env.DB, row.project_id, user);
     // 專案專用的連結只有看得到那個專案的人才看得到。
     if (row.project_id && (!access || !canViewProject(user, access))) continue;
-    connections.push(publicConnection(row, canManageAgentConnection(user, row, access)));
+    const canManage = canManageAgentConnection(user, row, access);
+    // 個人專用的 agent 只有建立者看得到（管理者仍看得到，才能停用或刪除）。
+    if (row.personal === 1 && row.created_by !== user.id && !canManage) continue;
+    connections.push(publicConnection(row, canManage, user.id));
   }
   const manageable = user.role === "admin"
     ? (await c.env.DB.prepare("SELECT p.id,p.name FROM projects p JOIN groups g ON g.id=p.group_id WHERE g.company_id=? AND p.status!='archived' ORDER BY p.name").bind(user.company_id).all<{ id: string; name: string }>()).results
@@ -59,6 +63,7 @@ agentRoutes.post("/agents", async (c) => {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || [...name].length > 80) return c.json({ error: "請填寫 agent 名稱（80 字以內）" }, 422);
   const projectId = typeof body.project_id === "string" && body.project_id.trim() ? body.project_id.trim() : null;
+  const personal = body.personal === true ? 1 : 0;
   const access = await projectAccessFor(c.env.DB, projectId, user);
   if (projectId && (!access || !canViewProject(user, access))) return c.json({ error: "找不到專案" }, 404);
   if (!canManageAgentConnection(user, { company_id: user.company_id, project_id: projectId }, access)) {
@@ -67,9 +72,9 @@ agentRoutes.post("/agents", async (c) => {
   if (body.delivery === "mailbox") {
     // 取件模式：沒有網址、驗證標頭與簽章金鑰（agent 經連接器以自己的帳號取件回報），不需要加密主金鑰。
     const id = createId("agent");
-    await c.env.DB.prepare(`INSERT INTO agent_connections (id,company_id,project_id,name,kind,delivery,endpoint_url,signing_secret_ciphertext,created_by)
-      VALUES (?,?,?,?, 'webhook','mailbox','','',?)`).bind(id, user.company_id, projectId, name, user.id).run();
-    await writeAudit(c.env.DB, user, "agent_connection_create", "agent_connection", id, `新增 agent「${name}」（${projectId ? "專案專用" : "全公司共用"}，取件模式）`);
+    await c.env.DB.prepare(`INSERT INTO agent_connections (id,company_id,project_id,name,kind,delivery,endpoint_url,signing_secret_ciphertext,personal,created_by)
+      VALUES (?,?,?,?, 'webhook','mailbox','','',?,?)`).bind(id, user.company_id, projectId, name, personal, user.id).run();
+    await writeAudit(c.env.DB, user, "agent_connection_create", "agent_connection", id, `新增 agent「${name}」（${projectId ? "專案專用" : "全公司共用"}${personal ? "，個人專用" : ""}，取件模式）`);
     return c.json({ id }, 201);
   }
   if (body.delivery !== undefined && body.delivery !== "webhook") return c.json({ error: "delivery 必須是 webhook 或 mailbox" }, 422);
@@ -81,9 +86,9 @@ agentRoutes.post("/agents", async (c) => {
     if (headerValue.length > 4000) return c.json({ error: "驗證標頭的值太長" }, 422);
     const signingSecret = newSigningSecret();
     const id = createId("agent");
-    await c.env.DB.prepare(`INSERT INTO agent_connections (id,company_id,project_id,name,kind,endpoint_url,auth_header_name,auth_header_ciphertext,signing_secret_ciphertext,created_by)
-      VALUES (?,?,?,?, 'webhook',?,?,?,?,?)`).bind(id, user.company_id, projectId, name, endpoint, headerName, headerName ? await encryptSecret(c.env, headerValue) : null, await encryptSecret(c.env, signingSecret), user.id).run();
-    await writeAudit(c.env.DB, user, "agent_connection_create", "agent_connection", id, `新增 agent「${name}」（${projectId ? "專案專用" : "全公司共用"}，${new URL(endpoint).hostname}）`);
+    await c.env.DB.prepare(`INSERT INTO agent_connections (id,company_id,project_id,name,kind,endpoint_url,auth_header_name,auth_header_ciphertext,signing_secret_ciphertext,personal,created_by)
+      VALUES (?,?,?,?, 'webhook',?,?,?,?,?,?)`).bind(id, user.company_id, projectId, name, endpoint, headerName, headerName ? await encryptSecret(c.env, headerValue) : null, await encryptSecret(c.env, signingSecret), personal, user.id).run();
+    await writeAudit(c.env.DB, user, "agent_connection_create", "agent_connection", id, `新增 agent「${name}」（${projectId ? "專案專用" : "全公司共用"}${personal ? "，個人專用" : ""}，${new URL(endpoint).hostname}）`);
     // 簽章金鑰只在建立時顯示這一次，之後只能重設。
     return c.json({ id, signing_secret: signingSecret }, 201);
   } catch (error) {
@@ -101,6 +106,9 @@ agentRoutes.patch("/agents/:id", async (c) => {
   if (current.project_id && (!access || !canViewProject(user, access))) return c.json({ error: "找不到 agent" }, 404);
   if (!canManageAgentConnection(user, current, access)) return c.json({ error: "沒有管理這個 agent 的權限" }, 403);
   const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
+  // 個人專用只能由建立者本人切換（不能把別人的 agent 變成只有那個人能用、也不能替別人解除）。
+  if ("personal" in body && (body.personal ? 1 : 0) !== current.personal && current.created_by !== user.id) return c.json({ error: "只有建立這個 agent 的人可以切換個人專用" }, 403);
+  const personal = "personal" in body ? (body.personal ? 1 : 0) : current.personal;
   if (current.delivery === "mailbox" && ["endpoint", "auth_header_name", "auth_header_value", "rotate_signing_secret", "delivery"].some((key) => key in body && body[key] !== null && body[key] !== "" && body[key] !== false)) {
     return c.json({ error: "取件模式的 agent 沒有網址、驗證標頭或簽章金鑰，只能改名稱或啟用狀態" }, 422);
   }
@@ -108,7 +116,7 @@ agentRoutes.patch("/agents/:id", async (c) => {
     const name = "name" in body ? (typeof body.name === "string" ? body.name.trim() : "") : current.name;
     if (!name || [...name].length > 80) return c.json({ error: "請填寫 agent 名稱（80 字以內）" }, 422);
     const enabled = "enabled" in body ? (body.enabled ? 1 : 0) : current.enabled;
-    await c.env.DB.prepare("UPDATE agent_connections SET name=?,enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(name, enabled, current.id).run();
+    await c.env.DB.prepare("UPDATE agent_connections SET name=?,enabled=?,personal=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(name, enabled, personal, current.id).run();
     await writeAudit(c.env.DB, user, "agent_connection_update", "agent_connection", current.id, `修改 agent「${name}」（${Object.keys(body).join("、")}）`);
     return c.json({ ok: true });
   }
@@ -133,8 +141,8 @@ agentRoutes.patch("/agents/:id", async (c) => {
     let signingSecret: string | undefined;
     let signingCipher = current.signing_secret_ciphertext;
     if (body.rotate_signing_secret === true) { signingSecret = newSigningSecret(); signingCipher = await encryptSecret(c.env, signingSecret); }
-    await c.env.DB.prepare("UPDATE agent_connections SET name=?,endpoint_url=?,auth_header_name=?,auth_header_ciphertext=?,signing_secret_ciphertext=?,enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
-      .bind(name, endpoint, headerName, headerCipher, signingCipher, enabled, current.id).run();
+    await c.env.DB.prepare("UPDATE agent_connections SET name=?,endpoint_url=?,auth_header_name=?,auth_header_ciphertext=?,signing_secret_ciphertext=?,enabled=?,personal=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+      .bind(name, endpoint, headerName, headerCipher, signingCipher, enabled, personal, current.id).run();
     const changed = Object.keys(body).filter((key) => key !== "auth_header_value" || body.auth_header_value).map((key) => key === "auth_header_value" ? "驗證標頭的值" : key);
     await writeAudit(c.env.DB, user, "agent_connection_update", "agent_connection", current.id, `修改 agent「${name}」（${changed.join("、")}）`);
     return c.json({ ok: true, ...(signingSecret ? { signing_secret: signingSecret } : {}) });
@@ -171,7 +179,7 @@ agentRoutes.get("/tasks/:id/agent-runs", async (c) => {
   const runs = (await c.env.DB.prepare(`SELECT r.id,r.connection_id,r.connection_name,ac.delivery,r.trigger,r.instruction,r.status,r.attempts,r.last_error,r.created_at,r.updated_at,r.completed_at,r.created_by,u.name AS created_by_name
     FROM agent_runs r LEFT JOIN users u ON u.id=r.created_by LEFT JOIN agent_connections ac ON ac.id=r.connection_id WHERE r.task_id=? AND r.company_id=? ORDER BY r.created_at DESC LIMIT 50`).bind(task.id, user.company_id).all<Record<string, unknown> & { id: string; created_by: string }>()).results;
   const events = runs.length ? (await c.env.DB.prepare(`SELECT run_id,source,kind,content,created_at FROM agent_run_events WHERE run_id IN (${runs.map(() => "?").join(",")}) ORDER BY created_at, rowid`).bind(...runs.map((run) => run.id)).all<{ run_id: string }>()).results : [];
-  const usable = (await c.env.DB.prepare("SELECT id,name,project_id FROM agent_connections WHERE company_id=? AND enabled=1 AND (project_id IS NULL OR project_id=?) ORDER BY project_id IS NULL, name").bind(user.company_id, task.project_id).all<{ id: string; name: string; project_id: string | null }>()).results;
+  const usable = (await c.env.DB.prepare("SELECT id,name,project_id FROM agent_connections WHERE company_id=? AND enabled=1 AND (project_id IS NULL OR project_id=?) AND (personal=0 OR created_by=?) ORDER BY project_id IS NULL, name").bind(user.company_id, task.project_id, user.id).all<{ id: string; name: string; project_id: string | null }>()).results;
   const canDispatch = canEditProgress(user, access);
   const schedules = (await c.env.DB.prepare(`SELECT s.id,s.instruction,s.frequency,s.weekday,s.month_day,s.time_of_day,s.enabled,s.next_run_at,s.last_run_at,s.created_by,a.name AS agent_name,u.name AS created_by_name
     FROM agent_schedules s LEFT JOIN agent_connections a ON a.id=s.connection_id LEFT JOIN users u ON u.id=s.created_by WHERE s.task_id=? AND s.company_id=? ORDER BY s.created_at`).bind(task.id, user.company_id).all<Record<string, unknown> & { created_by: string }>()).results;
@@ -194,7 +202,7 @@ agentRoutes.post("/tasks/:id/agent-runs", async (c) => {
   if (!instruction) return c.json({ error: "請寫下要 agent 做什麼" }, 422);
   if ([...instruction].length > AGENT_INSTRUCTION_MAX) return c.json({ error: `指示不可超過 ${AGENT_INSTRUCTION_MAX.toLocaleString("en-US")} 字` }, 422);
   const connection = typeof body.agent_id === "string" ? await loadConnection(c.env.DB, body.agent_id, user.company_id) : null;
-  if (!connection || !connectionUsableFor(connection, task.project_id, user.company_id)) return c.json({ error: "找不到可用的 agent" }, 404);
+  if (!connection || !connectionUsableFor(connection, task.project_id, user.company_id, user.id)) return c.json({ error: "找不到可用的 agent" }, 404);
   // AI 小幫手／AI 連接器代為派工時標記來源（時間軸上看得出是誰經由 AI 派的）。
   const trigger = body.via === "assistant" ? "assistant" : "manual";
   let runId: string;
@@ -243,7 +251,7 @@ agentRoutes.post("/tasks/:id/agent-schedules", async (c) => {
   if (!instruction) return c.json({ error: "請寫下要 agent 做什麼" }, 422);
   if ([...instruction].length > AGENT_INSTRUCTION_MAX) return c.json({ error: `指示不可超過 ${AGENT_INSTRUCTION_MAX.toLocaleString("en-US")} 字` }, 422);
   const connection = typeof body.agent_id === "string" ? await loadConnection(c.env.DB, body.agent_id, user.company_id) : null;
-  if (!connection || !connectionUsableFor(connection, task.project_id, user.company_id)) return c.json({ error: "找不到可用的 agent" }, 404);
+  if (!connection || !connectionUsableFor(connection, task.project_id, user.company_id, user.id)) return c.json({ error: "找不到可用的 agent" }, 404);
   const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM agent_schedules WHERE task_id=?").bind(task.id).first<number>("n");
   if ((count ?? 0) >= MAX_SCHEDULES_PER_TASK) return c.json({ error: `每個任務最多 ${MAX_SCHEDULES_PER_TASK} 個排程` }, 422);
   try {
@@ -345,8 +353,8 @@ agentRoutes.get("/agent-inbox", async (c) => {
   const rows = (await c.env.DB.prepare(`SELECT r.id,r.connection_id,r.connection_name,r.project_id,r.task_id,r.trigger,r.instruction,r.status,r.created_at,u.name AS requested_by,
       p.name AS project_name,t.title AS task_title,t.description AS task_description,t.due_date,s.name AS stage_name
     FROM agent_runs r JOIN agent_connections ac ON ac.id=r.connection_id JOIN projects p ON p.id=r.project_id LEFT JOIN tasks t ON t.id=r.task_id LEFT JOIN stages s ON s.id=t.stage_id LEFT JOIN users u ON u.id=r.created_by
-    WHERE r.company_id=? AND ac.delivery='mailbox' AND ac.enabled=1 AND r.status IN ('sent','in_progress','waiting') AND (?='' OR ac.id=? OR ac.name=?)
-    ORDER BY r.created_at LIMIT 200`).bind(user.company_id, filter, filter, filter).all<Record<string, unknown> & { id: string; project_id: string; task_id: string | null }>()).results;
+    WHERE r.company_id=? AND ac.delivery='mailbox' AND ac.enabled=1 AND (ac.personal=0 OR ac.created_by=?) AND r.status IN ('sent','in_progress','waiting') AND (?='' OR ac.id=? OR ac.name=?)
+    ORDER BY r.created_at LIMIT 200`).bind(user.company_id, user.id, filter, filter, filter).all<Record<string, unknown> & { id: string; project_id: string; task_id: string | null }>()).results;
   const allowed = new Map<string, boolean>();
   const items = [];
   for (const row of rows) {
@@ -375,6 +383,7 @@ agentRoutes.post("/agent-runs/:id/report", async (c) => {
   if (!run || !access || !canViewProject(user, access)) return c.json({ error: "找不到派工" }, 404);
   if (!canEditProgress(user, access)) return c.json({ error: "沒有編輯這個專案的權限" }, 403);
   const connection = run.connection_id ? await loadConnection(c.env.DB, run.connection_id, user.company_id) : null;
+  if (connection?.personal === 1 && connection.created_by !== user.id) return c.json({ error: "找不到派工" }, 404);
   if (!connection || connection.delivery !== "mailbox") return c.json({ error: "這次派工的 agent 不是取件模式，請由 agent 用派工內容裡的 callback 回報" }, 409);
   const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
   const result = await applyAgentReport(c.env.DB, run, body);
