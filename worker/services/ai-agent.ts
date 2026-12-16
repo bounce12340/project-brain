@@ -103,6 +103,7 @@ const LABELS: Record<AiLang, Record<string, string>> = {
     name: "名稱", new_name: "新名稱", position: "放在第幾欄", order: "新順序", move_tasks_to: "任務搬到",
     subtask_id: "子任務", health: "狀態燈號", fields: "自訂欄位",
     regulation_id: "法規動態", entry_date: "發文日期", product_line: "產品線", entry_type: "類型", key_points: "重點", link: "來源連結",
+    agent: "Agent", instruction: "給 agent 的指示",
   },
   en: {
     project: "Project", task_id: "Task", milestone_id: "Milestone", todo_id: "To-do", title: "Title", content: "Content", stage: "Column", assignee: "Assignee",
@@ -112,6 +113,7 @@ const LABELS: Record<AiLang, Record<string, string>> = {
     name: "Name", new_name: "New name", position: "Column position", order: "New order", move_tasks_to: "Move tasks to",
     subtask_id: "Subtask", health: "Status", fields: "Custom fields",
     regulation_id: "Regulatory update", entry_date: "Issue date", product_line: "Product line", entry_type: "Type", key_points: "Key points", link: "Source link",
+    agent: "Agent", instruction: "Instruction for the agent",
   },
 };
 const STATUS: Record<AiLang, Record<string, string>> = {
@@ -130,7 +132,7 @@ const KIND: Record<AiLang, Record<string, string>> = {
 /** 長文欄位（背景、進度紀錄、法規重點、會議摘要）要讓使用者看得到全文才確認得了，其餘欄位截短。 */
 const LONG_FIELDS = new Set(["background", "objective", "content", "description", "summary"]);
 /** 法規重點會整份取代舊內容，確認卡顯示全文（上限同網站）。 */
-const FULL_FIELDS = new Set(["key_points"]);
+const FULL_FIELDS = new Set(["key_points", "instruction"]);
 const shorten = (value: string, limit = 300) => [...value].length > limit ? `${[...value].slice(0, limit).join("")}…` : value;
 
 /**

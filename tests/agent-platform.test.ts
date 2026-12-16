@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../worker/index";
 import { sha256 } from "../worker/services/crypto";
-import { decryptSecret, deliverRun, encryptSecret, signatureHeader, validateEndpoint } from "../worker/services/agent-platform";
+import { decryptSecret, deliverRun, encryptSecret, nextScheduleRun, runAgentScheduler, signatureHeader, validateEndpoint, validateScheduleTiming } from "../worker/services/agent-platform";
+import { internalApi } from "../worker/mcp/internal-api";
+import { MCP_TOOLS, type ToolContext } from "../worker/mcp/tools";
+import type { AuthUser } from "../worker/types";
 import { createTestD1 } from "./helpers/d1-sqlite";
 import { createMemoryKV } from "./helpers/memory-kv";
 
@@ -238,5 +241,136 @@ describe("加密", () => {
     expect(a).not.toBe(b);
     expect(await decryptSecret(env, a)).toBe("token");
     await expect(decryptSecret({ ...env, AGENT_SECRET_KEY: "z".repeat(48) } as unknown as Env, a)).rejects.toThrow();
+  });
+});
+
+// ---------- PR B：排程、自動化規則、AI 工具 ----------
+
+describe("排程時間計算", () => {
+  it("每天／每週／每月都以台北時間計算，且一定在現在之後", () => {
+    // 2026-12-16 是星期三；台北 09:00 = UTC 01:00
+    const now = new Date("2026-12-16T00:30:00Z");
+    expect(nextScheduleRun({ frequency: "daily", weekday: null, month_day: null, time_of_day: "09:00" }, now)).toBe("2026-12-16T01:00:00.000Z");
+    expect(nextScheduleRun({ frequency: "daily", weekday: null, month_day: null, time_of_day: "08:00" }, now)).toBe("2026-12-17T00:00:00.000Z");
+    expect(nextScheduleRun({ frequency: "weekly", weekday: 1, month_day: null, time_of_day: "09:00" }, now)).toBe("2026-12-21T01:00:00.000Z");
+    expect(nextScheduleRun({ frequency: "weekly", weekday: 3, month_day: null, time_of_day: "09:00" }, now)).toBe("2026-12-16T01:00:00.000Z");
+    expect(nextScheduleRun({ frequency: "monthly", weekday: null, month_day: 1, time_of_day: "09:00" }, now)).toBe("2027-01-01T01:00:00.000Z");
+    expect(nextScheduleRun({ frequency: "monthly", weekday: null, month_day: 16, time_of_day: "09:00" }, new Date("2026-12-16T01:00:00Z"))).toBe("2027-01-16T01:00:00.000Z");
+  });
+
+  it("拒絕不正確的頻率與時間", () => {
+    expect(() => validateScheduleTiming({ frequency: "hourly", time_of_day: "09:00" })).toThrow();
+    expect(() => validateScheduleTiming({ frequency: "daily", time_of_day: "25:00" })).toThrow();
+    expect(() => validateScheduleTiming({ frequency: "weekly", weekday: 7, time_of_day: "09:00" })).toThrow();
+    expect(() => validateScheduleTiming({ frequency: "monthly", month_day: 31, time_of_day: "09:00" })).toThrow();
+    expect(validateScheduleTiming({ frequency: "weekly", weekday: 0, time_of_day: "07:30" })).toMatchObject({ frequency: "weekly", weekday: 0, month_day: null, time_of_day: "07:30" });
+  });
+});
+
+describe("排程派工", () => {
+  it("有編輯權的人可以建立排程；到期時由排程器派工，並排定下一次", async () => {
+    const agent = await createAgent();
+    // 實習生看不到沒被邀請的專案：當作不存在
+    expect((await post("intern", "/api/tasks/tsk_a/agent-schedules", { agent_id: agent.body.id, instruction: "每週整理", frequency: "weekly", weekday: 1, time_of_day: "09:00" })).status).toBe(404);
+    const created = await post("owner", "/api/tasks/tsk_a/agent-schedules", { agent_id: agent.body.id, instruction: "每週整理進度", frequency: "weekly", weekday: 1, time_of_day: "09:00" });
+    expect(created.status).toBe(201);
+    const listed = await request("owner", "/api/tasks/tsk_a/agent-runs");
+    expect(listed.body.schedules).toHaveLength(1);
+    expect(listed.body.schedules[0]).toMatchObject({ agent_name: "n8n 文件助手", frequency: "weekly", can_manage: true });
+
+    // 還沒到期：不派工
+    expect(await runAgentScheduler(env, new Date())).toMatchObject({ scheduled: 0 });
+    await env.DB.prepare("UPDATE agent_schedules SET next_run_at=? WHERE id=?").bind(new Date(Date.now() - 60_000).toISOString(), created.body.id).run();
+    expect(await runAgentScheduler(env, new Date())).toMatchObject({ scheduled: 1 });
+    const run = await one("SELECT * FROM agent_runs WHERE task_id='tsk_a'");
+    expect(run).toMatchObject({ trigger: "schedule", created_by: "owner", instruction: "每週整理進度", status: "sent" });
+    expect(JSON.parse(String(calls.at(-1)!.init.body))).toMatchObject({ instruction: "每週整理進度", task: { title: "整理 CMC 文件" } });
+    const schedule = await one("SELECT * FROM agent_schedules WHERE id=?", created.body.id);
+    expect(Date.parse(schedule!.next_run_at)).toBeGreaterThan(Date.now());
+    expect(schedule!.last_run_at).toBeTruthy();
+    // 同一輪再跑一次不會重複派工
+    expect(await runAgentScheduler(env, new Date())).toMatchObject({ scheduled: 0 });
+  });
+
+  it("agent 停用後到期的排程略過，不建立派工", async () => {
+    const agent = await createAgent();
+    const created = await post("owner", "/api/tasks/tsk_a/agent-schedules", { agent_id: agent.body.id, instruction: "每天", frequency: "daily", time_of_day: "09:00" });
+    await patch("usr_admin", `/api/agents/${agent.body.id}`, { enabled: false });
+    await env.DB.prepare("UPDATE agent_schedules SET next_run_at=? WHERE id=?").bind(new Date(Date.now() - 60_000).toISOString(), created.body.id).run();
+    expect(await runAgentScheduler(env, new Date())).toMatchObject({ scheduled: 0, skipped: 1 });
+    expect(await one("SELECT COUNT(*) AS n FROM agent_runs")).toMatchObject({ n: 0 });
+  });
+
+  it("只有建立者、專案負責人或管理員可以停用或刪除排程；別家公司看不到", async () => {
+    const agent = await createAgent();
+    const created = await post("owner", "/api/tasks/tsk_a/agent-schedules", { agent_id: agent.body.id, instruction: "每月", frequency: "monthly", month_day: 5, time_of_day: "10:00" });
+    expect(created.status).toBe(201);
+    expect((await patch("b_admin", `/api/agent-schedules/${created.body.id}`, { enabled: false })).status).toBe(404);
+    expect((await patch("peer", `/api/agent-schedules/${created.body.id}`, { enabled: false })).status).toBe(403);
+    expect((await request("peer", "/api/tasks/tsk_a/agent-runs")).body.schedules[0].can_manage).toBe(false);
+    expect((await patch("usr_admin", `/api/agent-schedules/${created.body.id}`, { enabled: false })).status).toBe(200);
+    expect(await one("SELECT enabled FROM agent_schedules WHERE id=?", created.body.id)).toMatchObject({ enabled: 0 });
+    expect((await request("owner", `/api/agent-schedules/${created.body.id}`, { method: "DELETE" })).status).toBe(200);
+    expect(await one("SELECT COUNT(*) AS n FROM agent_schedules")).toMatchObject({ n: 0 });
+  });
+
+  it("不能用看不到的專案或別專案專用的 agent 建排程", async () => {
+    const secretOnly = await createAgent("usr_admin", { project_id: "prj_secret", name: "機密專用" });
+    expect((await post("owner", "/api/tasks/tsk_a/agent-schedules", { agent_id: secretOnly.body.id, instruction: "x", frequency: "daily", time_of_day: "09:00" })).status).toBe(404);
+    const agent = await createAgent();
+    expect((await post("owner", "/api/tasks/tsk_s/agent-schedules", { agent_id: agent.body.id, instruction: "x", frequency: "daily", time_of_day: "09:00" })).status).toBe(404);
+  });
+});
+
+describe("自動化規則：派工給 agent", () => {
+  it("任務完成時依規則派工，指示用規則的文字，派工者記為建立規則的人", async () => {
+    const agent = await createAgent();
+    expect((await post("owner", "/api/projects/prj_a/rules", { name: "完成後交給 agent", trigger_type: "milestone_done", action_type: "call_agent", action_param_agent: agent.body.id })).status).toBe(422);
+    const rule = await post("owner", "/api/projects/prj_a/rules", { name: "完成後交給 agent", trigger_type: "task_done", action_type: "call_agent", action_param_agent: agent.body.id, action_param_text: "請產生結案摘要" });
+    expect(rule.status).toBe(201);
+    expect((await patch("peer", "/api/tasks/tsk_a", { done: true })).status).toBe(200);
+    const run = await one("SELECT * FROM agent_runs WHERE task_id='tsk_a'");
+    expect(run).toMatchObject({ trigger: "rule", created_by: "owner", instruction: "請產生結案摘要", status: "sent" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("規則只能選這個專案能用的 agent", async () => {
+    const secretOnly = await createAgent("usr_admin", { project_id: "prj_secret", name: "機密專用" });
+    expect((await post("owner", "/api/projects/prj_a/rules", { name: "x", trigger_type: "task_done", action_type: "call_agent", action_param_agent: secretOnly.body.id })).status).toBe(422);
+    expect((await post("owner", "/api/projects/prj_a/rules", { name: "x", trigger_type: "task_done", action_type: "call_agent", action_param_agent: "nope" })).status).toBe(422);
+  });
+
+  it("agent 後來被停用：規則觸發時略過，不派工", async () => {
+    const agent = await createAgent();
+    await post("owner", "/api/projects/prj_a/rules", { name: "完成後交給 agent", trigger_type: "task_done", action_type: "call_agent", action_param_agent: agent.body.id });
+    await patch("usr_admin", `/api/agents/${agent.body.id}`, { enabled: false });
+    expect((await patch("peer", "/api/tasks/tsk_a", { done: true })).status).toBe(200);
+    expect(await one("SELECT COUNT(*) AS n FROM agent_runs")).toMatchObject({ n: 0 });
+  });
+});
+
+describe("AI 工具：list_agents、dispatch_agent、list_agent_runs", () => {
+  const userRow = async (id: string) => {
+    const row = await one("SELECT u.id,u.email,u.name,u.role,u.group_id,g.name AS group_name,g.type AS group_type,g.company_id,c.name AS company_name FROM users u JOIN groups g ON g.id=u.group_id JOIN companies c ON c.id=g.company_id WHERE u.id=?", id);
+    return { ...row, must_change_password: 0 } as unknown as AuthUser;
+  };
+  const toolCtx = async (id: string): Promise<ToolContext> => {
+    const user = await userRow(id);
+    return { user, db: env.DB, baseUrl: BASE, clientName: "Claude", api: internalApi(env, undefined, user) };
+  };
+  const tool = (name: string) => MCP_TOOLS.find((item) => item.name === name)!;
+
+  it("用名稱派工，記為 AI 小幫手觸發；沒有編輯權的人不能派工", async () => {
+    const agent = await createAgent();
+    await createAgent("usr_admin", { project_id: "prj_secret", name: "機密專用" });
+    const listed = await tool("list_agents").run({ project: "A 專案" }, await toolCtx("owner")) as { agents: Array<{ name: string }> };
+    expect(listed.agents.map((item) => item.name)).toEqual(["n8n 文件助手"]);
+    const result = await tool("dispatch_agent").run({ task_id: "tsk_a", agent: "n8n 文件助手", instruction: "整理規格表" }, await toolCtx("owner")) as { run_id: string };
+    expect(await one("SELECT trigger,created_by,status FROM agent_runs WHERE id=?", result.run_id)).toMatchObject({ trigger: "assistant", created_by: "owner", status: "sent" });
+    expect(await one("SELECT COUNT(*) AS n FROM audit_log WHERE action='mcp_dispatch_agent' AND entity_id=?", result.run_id)).toMatchObject({ n: 1 });
+    const runs = await tool("list_agent_runs").run({ task_id: "tsk_a" }, await toolCtx("peer")) as { runs: Array<{ agent: string; trigger: string }> };
+    expect(runs.runs[0]).toMatchObject({ agent: "n8n 文件助手", trigger: "assistant" });
+    await expect(tool("dispatch_agent").run({ task_id: "tsk_a", agent: agent.body.id, instruction: "x" }, await toolCtx("intern"))).rejects.toThrow();
+    await expect(tool("dispatch_agent").run({ task_id: "tsk_a", agent: "機密專用", instruction: "x" }, await toolCtx("owner"))).rejects.toThrow("沒有可用的 agent");
   });
 });

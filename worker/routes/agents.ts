@@ -4,8 +4,8 @@ import { createId, getProjectAccess, writeAudit } from "../services/db";
 import { canEditProgress, canManageProject, canViewProject } from "../services/permissions";
 import {
   AGENT_CALLBACK_TTL_DAYS, AGENT_CONTENT_MAX, AGENT_INSTRUCTION_MAX, AGENT_MAX_EVENTS_PER_RUN, AGENT_REPORT_KINDS, AGENT_REPORT_STATUSES,
-  AgentConfigError, AgentQuotaError, addRunEvent, canManageAgentConnection, chargeAgentDispatch, connectionUsableFor, constantTimeEqual,
-  deliverRun, encryptSecret, newCallbackToken, newSigningSecret, validateEndpoint, validateHeaderName,
+  AgentConfigError, AgentQuotaError, addRunEvent, canManageAgentConnection, connectionUsableFor, constantTimeEqual,
+  createAgentRun, dispatchAgentRun, encryptSecret, newSigningSecret, nextScheduleRun, validateEndpoint, validateHeaderName, validateScheduleTiming,
   type AgentConnectionRow, type AgentReportKind,
 } from "../services/agent-platform";
 import { sha256 } from "../services/crypto";
@@ -152,7 +152,10 @@ agentRoutes.get("/tasks/:id/agent-runs", async (c) => {
   const events = runs.length ? (await c.env.DB.prepare(`SELECT run_id,source,kind,content,created_at FROM agent_run_events WHERE run_id IN (${runs.map(() => "?").join(",")}) ORDER BY created_at, rowid`).bind(...runs.map((run) => run.id)).all<{ run_id: string }>()).results : [];
   const usable = (await c.env.DB.prepare("SELECT id,name,project_id FROM agent_connections WHERE company_id=? AND enabled=1 AND (project_id IS NULL OR project_id=?) ORDER BY project_id IS NULL, name").bind(user.company_id, task.project_id).all<{ id: string; name: string; project_id: string | null }>()).results;
   const canDispatch = canEditProgress(user, access);
+  const schedules = (await c.env.DB.prepare(`SELECT s.id,s.instruction,s.frequency,s.weekday,s.month_day,s.time_of_day,s.enabled,s.next_run_at,s.last_run_at,s.created_by,a.name AS agent_name,u.name AS created_by_name
+    FROM agent_schedules s LEFT JOIN agent_connections a ON a.id=s.connection_id LEFT JOIN users u ON u.id=s.created_by WHERE s.task_id=? AND s.company_id=? ORDER BY s.created_at`).bind(task.id, user.company_id).all<Record<string, unknown> & { created_by: string }>()).results;
   return c.json({
+    schedules: schedules.map(({ created_by, ...row }) => ({ ...row, can_manage: created_by === user.id || canManageProject(user, access) })),
     runs: runs.map((run) => ({ ...run, events: events.filter((event) => event.run_id === run.id), can_cancel: ["queued", "sent", "in_progress", "waiting"].includes(String(run.status)) && (run.created_by === user.id || canManageProject(user, access)) })),
     agents: canDispatch ? usable : [],
     can_dispatch: canDispatch,
@@ -171,23 +174,18 @@ agentRoutes.post("/tasks/:id/agent-runs", async (c) => {
   if ([...instruction].length > AGENT_INSTRUCTION_MAX) return c.json({ error: `指示不可超過 ${AGENT_INSTRUCTION_MAX.toLocaleString("en-US")} 字` }, 422);
   const connection = typeof body.agent_id === "string" ? await loadConnection(c.env.DB, body.agent_id, user.company_id) : null;
   if (!connection || !connectionUsableFor(connection, task.project_id, user.company_id)) return c.json({ error: "找不到可用的 agent" }, 404);
-  try { await chargeAgentDispatch(c.env, user.company_id); } catch (error) {
+  // AI 小幫手／AI 連接器代為派工時標記來源（時間軸上看得出是誰經由 AI 派的）。
+  const trigger = body.via === "assistant" ? "assistant" : "manual";
+  let runId: string;
+  try {
+    runId = await createAgentRun(c.env, { companyId: user.company_id, connection, projectId: task.project_id, taskId: task.id, trigger, instruction, createdBy: user.id });
+  } catch (error) {
     if (error instanceof AgentQuotaError) return c.json({ error: error.message }, 429);
     throw error;
   }
-  const runId = createId("arun");
-  const callback = await newCallbackToken();
-  await c.env.DB.prepare("INSERT INTO agent_runs (id,company_id,connection_id,connection_name,project_id,task_id,trigger,instruction,callback_token_hash,created_by) VALUES (?,?,?,?,?,?, 'manual',?,?,?)")
-    .bind(runId, user.company_id, connection.id, connection.name, task.project_id, task.id, instruction, callback.hash, user.id).run();
-  const createdAt = (await c.env.DB.prepare("SELECT created_at FROM agent_runs WHERE id=?").bind(runId).first<string>("created_at")) ?? new Date().toISOString();
   await writeAudit(c.env.DB, user, "agent_run_create", "agent_run", runId, `派工給 agent「${connection.name}」：任務「${task.title}」`);
-  const delivery = deliverRun(c.env, {
-    run: { id: runId, instruction, created_at: createdAt, callbackToken: callback.token }, connection,
-    project: { id: task.project_id, name: task.project_name },
-    task: { id: task.id, title: task.title, description: task.description || null, stage_name: task.stage_name, due_date: task.due_date },
-    requestedBy: { id: user.id, name: user.name }, baseUrl: c.env.APP_BASE_URL,
-  });
   // 對方可能要好幾秒（重試時更久）：線上在背景送，畫面先回應；測試環境沒有 executionCtx 就直接等。
+  const delivery = dispatchAgentRun(c.env, runId);
   const execution = executionOf(c);
   if (execution) execution.waitUntil(delivery); else await delivery;
   return c.json({ id: runId, status: "queued" }, 202);
@@ -203,6 +201,71 @@ agentRoutes.post("/agent-runs/:id/cancel", async (c) => {
   await c.env.DB.prepare("UPDATE agent_runs SET status='cancelled',updated_at=CURRENT_TIMESTAMP,completed_at=CURRENT_TIMESTAMP WHERE id=?").bind(run.id).run();
   await addRunEvent(c.env.DB, run.id, "user", "status", `${user.name} 取消了這次派工；agent 之後的回報會被拒絕`);
   await writeAudit(c.env.DB, user, "agent_run_cancel", "agent_run", run.id, `取消派工（${run.connection_name}）`);
+  return c.json({ ok: true });
+});
+
+// ---------- 排程派工 ----------
+
+const MAX_SCHEDULES_PER_TASK = 10;
+const WEEKDAY = ["日", "一", "二", "三", "四", "五", "六"];
+const describeTiming = (row: { frequency: string; weekday: number | null; month_day: number | null; time_of_day: string }) =>
+  row.frequency === "daily" ? `每天 ${row.time_of_day}` : row.frequency === "weekly" ? `每週${WEEKDAY[row.weekday ?? 0]} ${row.time_of_day}` : `每月 ${row.month_day} 日 ${row.time_of_day}`;
+
+agentRoutes.post("/tasks/:id/agent-schedules", async (c) => {
+  const user = c.get("user");
+  const task = await taskWithProject(c.env.DB, c.req.param("id"));
+  const access = task ? await getProjectAccess(c.env.DB, task.project_id, user) : null;
+  if (!task || !access || !canViewProject(user, access)) return c.json({ error: "找不到任務" }, 404);
+  if (!canEditProgress(user, access)) return c.json({ error: "沒有編輯這個專案的權限" }, 403);
+  const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
+  const instruction = typeof body.instruction === "string" ? body.instruction.trim() : "";
+  if (!instruction) return c.json({ error: "請寫下要 agent 做什麼" }, 422);
+  if ([...instruction].length > AGENT_INSTRUCTION_MAX) return c.json({ error: `指示不可超過 ${AGENT_INSTRUCTION_MAX.toLocaleString("en-US")} 字` }, 422);
+  const connection = typeof body.agent_id === "string" ? await loadConnection(c.env.DB, body.agent_id, user.company_id) : null;
+  if (!connection || !connectionUsableFor(connection, task.project_id, user.company_id)) return c.json({ error: "找不到可用的 agent" }, 404);
+  const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM agent_schedules WHERE task_id=?").bind(task.id).first<number>("n");
+  if ((count ?? 0) >= MAX_SCHEDULES_PER_TASK) return c.json({ error: `每個任務最多 ${MAX_SCHEDULES_PER_TASK} 個排程` }, 422);
+  try {
+    const timing = validateScheduleTiming(body);
+    const id = createId("asch");
+    await c.env.DB.prepare("INSERT INTO agent_schedules (id,company_id,project_id,task_id,connection_id,instruction,frequency,weekday,month_day,time_of_day,next_run_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(id, user.company_id, task.project_id, task.id, connection.id, instruction, timing.frequency, timing.weekday, timing.month_day, timing.time_of_day, nextScheduleRun(timing), user.id).run();
+    await writeAudit(c.env.DB, user, "agent_schedule_create", "agent_schedule", id, `排程派工給 agent「${connection.name}」（${describeTiming(timing)}）：任務「${task.title}」`);
+    return c.json({ id }, 201);
+  } catch (error) {
+    const message = configError(error);
+    if (message) return c.json({ error: message }, 422);
+    throw error;
+  }
+});
+
+async function scheduleForManage(c: { env: Env }, id: string, user: AuthUser) {
+  const row = await c.env.DB.prepare("SELECT s.*,a.name AS agent_name FROM agent_schedules s LEFT JOIN agent_connections a ON a.id=s.connection_id WHERE s.id=? AND s.company_id=?").bind(id, user.company_id)
+    .first<{ id: string; project_id: string; created_by: string; enabled: number; frequency: "daily" | "weekly" | "monthly"; weekday: number | null; month_day: number | null; time_of_day: string; agent_name: string | null }>();
+  const access = row ? await getProjectAccess(c.env.DB, row.project_id, user) : null;
+  if (!row || !access || !canViewProject(user, access)) return { error: "找不到排程", status: 404 as const };
+  if (row.created_by !== user.id && !canManageProject(user, access)) return { error: "只有建立排程的人、專案負責人或管理員可以修改", status: 403 as const };
+  return { row };
+}
+
+agentRoutes.patch("/agent-schedules/:id", async (c) => {
+  const user = c.get("user");
+  const found = await scheduleForManage(c, c.req.param("id"), user);
+  if ("error" in found) return c.json({ error: found.error }, found.status);
+  const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
+  const enabled = body.enabled ? 1 : 0;
+  // 重新啟用時從現在算下一次，避免補跑停用期間的每一次。
+  await c.env.DB.prepare("UPDATE agent_schedules SET enabled=?,next_run_at=? WHERE id=?").bind(enabled, nextScheduleRun(found.row), found.row.id).run();
+  await writeAudit(c.env.DB, user, "agent_schedule_update", "agent_schedule", found.row.id, `${enabled ? "啟用" : "停用"}排程派工（${found.row.agent_name ?? ""}，${describeTiming(found.row)}）`);
+  return c.json({ ok: true });
+});
+
+agentRoutes.delete("/agent-schedules/:id", async (c) => {
+  const user = c.get("user");
+  const found = await scheduleForManage(c, c.req.param("id"), user);
+  if ("error" in found) return c.json({ error: found.error }, found.status);
+  await c.env.DB.prepare("DELETE FROM agent_schedules WHERE id=?").bind(found.row.id).run();
+  await writeAudit(c.env.DB, user, "agent_schedule_delete", "agent_schedule", found.row.id, `刪除排程派工（${found.row.agent_name ?? ""}，${describeTiming(found.row)}）`);
   return c.json({ ok: true });
 });
 
