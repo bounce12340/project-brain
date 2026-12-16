@@ -7,7 +7,8 @@ import { optionalString, requiredString } from "../services/http";
 import { parseMentionedUserIds } from "../services/mentions";
 import { canEditProgress, canManageAutomation, canViewProject } from "../services/permissions";
 import { groupTimelineProjects } from "../services/timeline";
-import { isValidRuleCombination, type ActionType, type TriggerType } from "../services/automation";
+import { ACTION_TYPES, isValidRuleCombination, type ActionType, type TriggerType } from "../services/automation";
+import { connectionUsableFor, type AgentConnectionRow } from "../services/agent-platform";
 import { activeUserInCompany } from "../services/tenant";
 import { regwatchFileInCompany } from "../services/regwatch";
 import { accessFrom, projectRows } from "./projects";
@@ -192,7 +193,7 @@ v2Routes.post("/projects/:id/rules", async (c) => {
   const name = requiredString(body, "name");
   const trigger = requiredString(body, "trigger_type") as TriggerType | null;
   const action = requiredString(body, "action_type") as ActionType | null;
-  if (!name || !trigger || !action || !["task_done", "task_moved_to_stage", "milestone_done", "progress_reached"].includes(trigger) || !["notify_user", "assign_task_to", "create_todo_for", "log_update"].includes(action) || !isValidRuleCombination(trigger, action)) return c.json({ error: "規則組合不正確" }, 422);
+  if (!name || !trigger || !action || !["task_done", "task_moved_to_stage", "milestone_done", "progress_reached"].includes(trigger) || !ACTION_TYPES.includes(action) || !isValidRuleCombination(trigger, action)) return c.json({ error: "規則組合不正確" }, 422);
   const triggerParam = optionalString(body, "trigger_param");
   if (trigger === "task_moved_to_stage" && !(await c.env.DB.prepare("SELECT id FROM stages WHERE id=? AND project_id=?").bind(triggerParam, projectId).first())) return c.json({ error: "請選擇有效階段" }, 422);
   if (trigger === "progress_reached" && (!triggerParam || Number(triggerParam) < 1 || Number(triggerParam) > 100)) return c.json({ error: "進度門檻須為 1 至 100" }, 422);
@@ -200,9 +201,15 @@ v2Routes.post("/projects/:id/rules", async (c) => {
   if (["notify_user", "assign_task_to", "create_todo_for"].includes(action) && (!actionUser || !(await activeUserInCompany(c.env.DB, actionUser, user.company_id)))) return c.json({ error: "請選擇有效成員" }, 422);
   // 通知、指派、建待辦的對象必須看得到這個專案，否則私人專案的名稱與內容會推給打不開它的人。
   if (actionUser && ["notify_user", "assign_task_to", "create_todo_for"].includes(action) && !(await activeUserCanViewProject(c.env.DB, actionUser, access))) return c.json({ error: "這位成員看不到這個專案，請先把他加入專案" }, 422);
+  // 派工給 agent：只能選這個專案能用的 agent；送出的指示寫在 action_param_text。
+  const actionAgent = action === "call_agent" ? optionalString(body, "action_param_agent") : null;
+  if (action === "call_agent") {
+    const connection = actionAgent ? await c.env.DB.prepare("SELECT * FROM agent_connections WHERE id=? AND company_id=?").bind(actionAgent, user.company_id).first<AgentConnectionRow>() : null;
+    if (!connection || !connectionUsableFor(connection, projectId, user.company_id)) return c.json({ error: "請選擇這個專案可用的 agent" }, 422);
+  }
   const ruleId = createId("rule");
-  await c.env.DB.prepare("INSERT INTO automation_rules (id,project_id,name,trigger_type,trigger_param,action_type,action_param_user,action_param_text,created_by) VALUES (?,?,?,?,?,?,?,?,?)")
-    .bind(ruleId, projectId, name, trigger, triggerParam, action, actionUser, optionalString(body, "action_param_text"), user.id).run();
+  await c.env.DB.prepare("INSERT INTO automation_rules (id,project_id,name,trigger_type,trigger_param,action_type,action_param_user,action_param_text,action_param_agent,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)")
+    .bind(ruleId, projectId, name, trigger, triggerParam, action, action === "call_agent" ? null : actionUser, optionalString(body, "action_param_text"), actionAgent, user.id).run();
   await writeAudit(c.env.DB, user, "rule_create", "automation_rule", ruleId, `建立規則「${name}」`);
   return c.json({ id: ruleId }, 201);
 });

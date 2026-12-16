@@ -12,6 +12,12 @@ import { parseHealth, refreshProjectHealth, HEALTH_LABEL } from "../services/pro
 import { wouldCreateDependencyCycle, type DependencyEdge } from "../services/dependencies";
 import { activeUserInCompany } from "../services/tenant";
 
+const automationOptions = (c: { env: Env; executionCtx: unknown }) => {
+  let execution: ExecutionContext | undefined;
+  try { execution = c.executionCtx as ExecutionContext; } catch { execution = undefined; }
+  return { env: c.env, waitUntil: execution ? (promise: Promise<unknown>) => execution.waitUntil(promise) : undefined };
+};
+
 export const resourcesRoutes = new Hono<AppContext>();
 
 async function parentProjectId(db: D1Database, table: "stages" | "tasks" | "milestones" | "clinical_enrollments" | "bd_cases" | "bd_fees", id: string): Promise<string | null> {
@@ -141,7 +147,7 @@ resourcesRoutes.patch("/tasks/:id", async (c) => {
     const progress = await recomputeAutoProgress(c.env.DB, projectId, c.get("user").id, !current.done && done ? `完成任務「${current.title}」` : undefined);
     if (progress?.changed) events.push({ type: "progress_reached", previousProgress: progress.previous, progress: progress.progress });
   }
-  if (events.length) await runAutomationRules(c.env.DB, c.get("user").id, projectId, events);
+  if (events.length) await runAutomationRules(c.env.DB, c.get("user").id, projectId, events, automationOptions(c));
   return c.json({ ok: true });
 });
 
@@ -208,7 +214,7 @@ resourcesRoutes.patch("/milestones/:id", async (c) => {
     const progress = await recomputeAutoProgress(c.env.DB, projectId, c.get("user").id, !current.done && done ? `完成里程碑「${current.title}」` : undefined);
     if (progress?.changed) events.push({ type: "progress_reached", previousProgress: progress.previous, progress: progress.progress });
   }
-  if (events.length) await runAutomationRules(c.env.DB, c.get("user").id, projectId, events);
+  if (events.length) await runAutomationRules(c.env.DB, c.get("user").id, projectId, events, automationOptions(c));
   return c.json({ ok: true });
 });
 

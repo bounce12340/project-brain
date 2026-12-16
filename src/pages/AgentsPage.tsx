@@ -1,6 +1,8 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { useLocation } from "react-router-dom";
 import { api, patchBody } from "../api";
 import { AGENT_TEXT } from "../agents-i18n";
+import { AGENT_GUIDE } from "../agents-guide";
 import { Empty, ErrorBox, Loading, Markdown, PageHeader } from "../components/UI";
 import { useLang } from "../i18n/LangContext";
 
@@ -17,6 +19,14 @@ export function AgentsPage() {
   const { lang } = useLang();
   const text = AGENT_TEXT[lang];
   const [data, setData] = useState<AgentList | null>(null);
+  // 從任務上的「對接教學」連結（/agents#guide）進來時，直接展開教學並捲過去。
+  const guideRef = useRef<HTMLDetailsElement>(null);
+  const location = useLocation();
+  useEffect(() => {
+    if (location.hash !== "#guide" || !guideRef.current) return;
+    guideRef.current.open = true;
+    guideRef.current.scrollIntoView({ block: "start" });
+  }, [location.hash, data]);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<AgentConnection | "new" | null>(null);
   const [secret, setSecret] = useState("");
@@ -69,6 +79,11 @@ export function AgentsPage() {
       <h2 className="font-bold">{text.protocolTitle}</h2>
       <div className="mt-3 text-star-dim"><Suspense fallback={<Markdown content={text.protocol.join("\n\n")} className="space-y-2 text-sm leading-6" />}><RichMarkdown content={text.protocol.map((line) => `- ${line}`).join("\n")} className="space-y-2 text-sm leading-6" /></Suspense></div>
     </section>
+    <details className="panel" id="guide" ref={guideRef}>
+      <summary className="cursor-pointer font-bold">{AGENT_GUIDE[lang].title}</summary>
+      <p className="mt-2 text-sm text-star-dim">{AGENT_GUIDE[lang].summary}</p>
+      <div className="mt-4 min-w-0 overflow-x-auto"><Suspense fallback={<Markdown content={AGENT_GUIDE[lang].body} className="space-y-2 text-sm leading-6" />}><RichMarkdown content={AGENT_GUIDE[lang].body} className="space-y-3 text-sm leading-6" /></Suspense></div>
+    </details>
     {editing && data && <AgentForm item={editing === "new" ? null : editing} data={data} onClose={() => setEditing(null)} onSaved={async (signingSecret) => { setEditing(null); if (signingSecret) { setSecret(signingSecret); setCopied(false); } await load(); }} />}
   </div>;
 }

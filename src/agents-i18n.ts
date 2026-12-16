@@ -22,10 +22,17 @@ export const AGENT_TEXT = {
       "**規則**：回報憑證 30 天內有效、派工被取消後失效；每次派工最多回報 200 次、每則 20,000 字以內。網址只接受 https，不跟隨轉址，10 秒逾時，伺服器錯誤會重試 3 次。",
     ],
     // 任務上的派工區
-    section: "Agent", pick: "選擇 agent", instruction: "要 agent 做什麼？", dispatch: "派工", dispatching: "派工中…", noAgents: "這個專案還沒有可用的 agent。", manage: "管理 agent",
+    section: "Agent", pick: "選擇 agent", instruction: "要 agent 做什麼？", dispatch: "派工", dispatching: "派工中…", noAgents: "這個專案還沒有可用的 agent。", manage: "管理 agent", guide: "對接教學",
     runCancel: "取消派工", runCancelConfirm: "取消這次派工？agent 之後的回報會被拒絕。", requestedBy: "派工者", noRuns: "這個任務還沒有派工紀錄。", attempts: "嘗試 {count} 次",
     status: { queued: "排隊中", sent: "已送出", failed: "送出失敗", in_progress: "進行中", waiting: "等你決定", done: "完成", cancelled: "已取消" } as Record<string, string>,
     kind: { dispatch: "送出", error: "錯誤", progress: "進度", handoff: "交接", question: "問題", result: "結果", status: "狀態" } as Record<string, string>,
+    trigger: { manual: "手動", rule: "自動化規則", schedule: "排程", assistant: "AI 小幫手" } as Record<string, string>,
+    // 排程派工
+    schedules: "排程派工", scheduleAdd: "新增排程", scheduleNone: "這個任務還沒有排程。", frequency: "頻率", daily: "每天", weekly: "每週", monthly: "每月",
+    weekday: "星期", weekdays: ["日", "一", "二", "三", "四", "五", "六"], monthDay: "每月幾號", time: "時間（台北）", nextRun: "下次", lastRun: "上次",
+    scheduleRemoveConfirm: "刪除這個排程？", scheduleSummary: { daily: "每天 {time}", weekly: "每週{weekday} {time}", monthly: "每月 {day} 日 {time}" } as Record<string, string>,
+    // 自動化規則
+    ruleAction: "派工給 agent", ruleAgent: "Agent", ruleInstruction: "給 agent 的指示", ruleNoAgents: "這個專案還沒有可用的 agent，請先到 Agent 平台新增。", ruleInvalid: "派工給 agent 只適用任務完成或移入階段。",
   },
   en: {
     nav: "Agent platform",
@@ -48,9 +55,14 @@ export const AGENT_TEXT = {
       "**Report**: `POST` to `callback.url` with header `Authorization` set to `callback.authorization`, body `{ \"kind\": \"progress|handoff|question|result\", \"content\": \"Markdown\", \"status\": \"in_progress|waiting|done|failed\" }` (status optional).",
       "**Rules**: the callback token is valid for 30 days and stops working when the run is cancelled; up to 200 reports per run, 20,000 characters each. https only, no redirects followed, 10-second timeout, server errors retried 3 times.",
     ],
-    section: "Agent", pick: "Choose an agent", instruction: "What should the agent do?", dispatch: "Dispatch", dispatching: "Dispatching…", noAgents: "No agents are available for this project.", manage: "Manage agents",
+    section: "Agent", pick: "Choose an agent", instruction: "What should the agent do?", dispatch: "Dispatch", dispatching: "Dispatching…", noAgents: "No agents are available for this project.", manage: "Manage agents", guide: "Integration guide",
     runCancel: "Cancel run", runCancelConfirm: "Cancel this run? Further reports from the agent will be rejected.", requestedBy: "Requested by", noRuns: "No agent runs on this task yet.", attempts: "{count} attempt(s)",
     status: { queued: "Queued", sent: "Sent", failed: "Failed to send", in_progress: "In progress", waiting: "Needs your decision", done: "Done", cancelled: "Cancelled" } as Record<string, string>,
     kind: { dispatch: "Sent", error: "Error", progress: "Progress", handoff: "Handoff", question: "Question", result: "Result", status: "Status" } as Record<string, string>,
+    trigger: { manual: "Manual", rule: "Automation rule", schedule: "Schedule", assistant: "AI assistant" } as Record<string, string>,
+    schedules: "Scheduled runs", scheduleAdd: "Add schedule", scheduleNone: "No schedules on this task yet.", frequency: "Frequency", daily: "Daily", weekly: "Weekly", monthly: "Monthly",
+    weekday: "Weekday", weekdays: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], monthDay: "Day of month", time: "Time (Taipei)", nextRun: "Next", lastRun: "Last",
+    scheduleRemoveConfirm: "Delete this schedule?", scheduleSummary: { daily: "Daily at {time}", weekly: "Every {weekday} at {time}", monthly: "Monthly on day {day} at {time}" } as Record<string, string>,
+    ruleAction: "Dispatch to an agent", ruleAgent: "Agent", ruleInstruction: "Instruction for the agent", ruleNoAgents: "No agents are available for this project yet. Add one on the Agent platform first.", ruleInvalid: "Dispatching to an agent only works after a task is done or moved to a stage.",
   },
 };

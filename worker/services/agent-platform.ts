@@ -220,3 +220,112 @@ export function constantTimeEqual(a: string, b: string): boolean {
   for (let index = 0; index < a.length; index += 1) diff |= a.charCodeAt(index) ^ b.charCodeAt(index);
   return diff === 0;
 }
+
+// ---------- 建立派工、送出（手動、規則、排程、AI 小幫手共用） ----------
+
+export type AgentTrigger = "manual" | "rule" | "schedule" | "assistant";
+
+/**
+ * 建立一筆派工（尚未送出）。先扣每日次數，超過就丟 AgentQuotaError。
+ * 回報憑證在真正送出時才產生（見 dispatchAgentRun），這裡先放一個不可能被猜中的雜湊。
+ */
+export async function createAgentRun(env: Env, input: { companyId: string; connection: Pick<AgentConnectionRow, "id" | "name">; projectId: string; taskId: string | null; trigger: AgentTrigger; instruction: string; createdBy: string }): Promise<string> {
+  await chargeAgentDispatch(env, input.companyId);
+  const id = createId("arun");
+  await env.DB.prepare("INSERT INTO agent_runs (id,company_id,connection_id,connection_name,project_id,task_id,trigger,instruction,callback_token_hash,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)")
+    .bind(id, input.companyId, input.connection.id, input.connection.name, input.projectId, input.taskId, input.trigger, input.instruction, await sha256(randomToken(32)), input.createdBy).run();
+  return id;
+}
+
+/**
+ * 送出一筆排隊中的派工：重新讀取 agent 連結（可能已停用或刪除）、產生這次的回報憑證、呼叫 webhook。
+ * 只處理 status='queued' 且還沒送過的派工，重複呼叫不會重送。
+ */
+export async function dispatchAgentRun(env: Env, runId: string, fetcher?: typeof fetch, delays?: number[]): Promise<{ ok: boolean; error?: string }> {
+  const run = await env.DB.prepare(`SELECT r.id,r.company_id,r.connection_id,r.project_id,r.task_id,r.instruction,r.created_at,r.created_by,p.name AS project_name,u.name AS requester_name
+    FROM agent_runs r JOIN projects p ON p.id=r.project_id LEFT JOIN users u ON u.id=r.created_by WHERE r.id=? AND r.status='queued' AND r.attempts=0`).bind(runId)
+    .first<{ id: string; company_id: string; connection_id: string | null; project_id: string; task_id: string | null; instruction: string; created_at: string; created_by: string; project_name: string; requester_name: string | null }>();
+  if (!run) return { ok: false, error: "not_queued" };
+  const connection = run.connection_id ? await env.DB.prepare("SELECT * FROM agent_connections WHERE id=? AND company_id=?").bind(run.connection_id, run.company_id).first<AgentConnectionRow>() : null;
+  if (!connection || !connectionUsableFor(connection, run.project_id, run.company_id)) {
+    await env.DB.prepare("UPDATE agent_runs SET status='failed',last_error=?,updated_at=CURRENT_TIMESTAMP,completed_at=CURRENT_TIMESTAMP WHERE id=?").bind("agent 已停用或已刪除", run.id).run();
+    await addRunEvent(env.DB, run.id, "system", "error", "派工失敗：agent 已停用或已刪除");
+    return { ok: false, error: "agent 已停用或已刪除" };
+  }
+  const task = run.task_id ? await env.DB.prepare("SELECT t.id,t.title,t.description,t.due_date,s.name AS stage_name FROM tasks t LEFT JOIN stages s ON s.id=t.stage_id WHERE t.id=?").bind(run.task_id)
+    .first<{ id: string; title: string; description: string; due_date: string | null; stage_name: string | null }>() : null;
+  const callback = await newCallbackToken();
+  await env.DB.prepare("UPDATE agent_runs SET callback_token_hash=? WHERE id=?").bind(callback.hash, run.id).run();
+  return deliverRun(env, {
+    run: { id: run.id, instruction: run.instruction, created_at: run.created_at, callbackToken: callback.token }, connection,
+    project: { id: run.project_id, name: run.project_name },
+    task: task ? { id: task.id, title: task.title, description: task.description || null, stage_name: task.stage_name, due_date: task.due_date } : null,
+    requestedBy: { id: run.created_by, name: run.requester_name ?? "" }, baseUrl: env.APP_BASE_URL,
+  }, fetcher, delays);
+}
+
+/** 補送：規則在沒有 env 的地方觸發時只建立派工，由排程每 10 分鐘把超過 1 分鐘還沒送的派工送出。 */
+export async function dispatchPendingRuns(env: Env, limit = 20): Promise<number> {
+  const rows = (await env.DB.prepare("SELECT id FROM agent_runs WHERE status='queued' AND attempts=0 AND created_at <= datetime('now','-1 minute') ORDER BY created_at LIMIT ?").bind(limit).all<{ id: string }>()).results;
+  let sent = 0;
+  for (const row of rows) if ((await dispatchAgentRun(env, row.id)).ok) sent += 1;
+  return sent;
+}
+
+// ---------- 排程 ----------
+
+export type ScheduleFrequency = "daily" | "weekly" | "monthly";
+export interface ScheduleTiming { frequency: ScheduleFrequency; weekday: number | null; month_day: number | null; time_of_day: string }
+
+const TAIPEI_OFFSET_MS = 8 * 3_600_000;
+
+/** 下一次執行時間（UTC ISO）：台北時間的 time_of_day；每週看 weekday（0＝週日），每月看 month_day（1–28）。一定晚於 from。 */
+export function nextScheduleRun(timing: ScheduleTiming, from: Date = new Date()): string {
+  const [hour, minute] = timing.time_of_day.split(":").map(Number);
+  const local = new Date(from.getTime() + TAIPEI_OFFSET_MS);
+  for (let offset = 0; offset <= 62; offset += 1) {
+    const day = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + offset, hour, minute));
+    const candidate = new Date(day.getTime() - TAIPEI_OFFSET_MS);
+    if (candidate.getTime() <= from.getTime()) continue;
+    if (timing.frequency === "weekly" && day.getUTCDay() !== timing.weekday) continue;
+    if (timing.frequency === "monthly" && day.getUTCDate() !== timing.month_day) continue;
+    return candidate.toISOString();
+  }
+  throw new AgentConfigError("無法計算下次執行時間");
+}
+
+export function validateScheduleTiming(body: Record<string, unknown>): ScheduleTiming {
+  const frequency = body.frequency;
+  if (frequency !== "daily" && frequency !== "weekly" && frequency !== "monthly") throw new AgentConfigError("頻率必須是每天、每週或每月");
+  const time = typeof body.time_of_day === "string" ? body.time_of_day.trim() : "";
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new AgentConfigError("時間格式須為 HH:MM（台北時間）");
+  const weekday = frequency === "weekly" ? Number(body.weekday) : null;
+  if (frequency === "weekly" && !(Number.isInteger(weekday) && weekday! >= 0 && weekday! <= 6)) throw new AgentConfigError("請選擇星期幾");
+  const monthDay = frequency === "monthly" ? Number(body.month_day) : null;
+  if (frequency === "monthly" && !(Number.isInteger(monthDay) && monthDay! >= 1 && monthDay! <= 28)) throw new AgentConfigError("每月的日期須為 1 到 28 日");
+  return { frequency, weekday, month_day: monthDay, time_of_day: time };
+}
+
+/** 排程器（每 10 分鐘）：執行到期的排程派工，再補送還沒送出的派工。 */
+export async function runAgentScheduler(env: Env, now: Date = new Date()): Promise<{ scheduled: number; skipped: number; sent: number }> {
+  const due = (await env.DB.prepare(`SELECT s.*,t.id AS task_exists FROM agent_schedules s LEFT JOIN tasks t ON t.id=s.task_id
+    WHERE s.enabled=1 AND s.next_run_at <= ? ORDER BY s.next_run_at LIMIT 50`).bind(now.toISOString()).all<ScheduleTiming & { id: string; company_id: string; project_id: string; task_id: string; connection_id: string; instruction: string; created_by: string; task_exists: string | null }>()).results;
+  let scheduled = 0;
+  let skipped = 0;
+  for (const schedule of due) {
+    // 先推進下次時間，就算這次失敗也不會每 10 分鐘重複觸發。
+    await env.DB.prepare("UPDATE agent_schedules SET next_run_at=?,last_run_at=? WHERE id=?").bind(nextScheduleRun(schedule, now), now.toISOString(), schedule.id).run();
+    const connection = await env.DB.prepare("SELECT id,name,company_id,project_id,enabled FROM agent_connections WHERE id=?").bind(schedule.connection_id).first<Pick<AgentConnectionRow, "id" | "name" | "company_id" | "project_id" | "enabled">>();
+    if (!schedule.task_exists || !connection || !connectionUsableFor(connection, schedule.project_id, schedule.company_id)) { skipped += 1; continue; }
+    try {
+      const runId = await createAgentRun(env, { companyId: schedule.company_id, connection, projectId: schedule.project_id, taskId: schedule.task_id, trigger: "schedule", instruction: schedule.instruction, createdBy: schedule.created_by });
+      await dispatchAgentRun(env, runId);
+      scheduled += 1;
+    } catch (error) {
+      if (!(error instanceof AgentQuotaError)) throw error;
+      skipped += 1;
+    }
+  }
+  const sent = await dispatchPendingRuns(env);
+  return { scheduled, skipped, sent };
+}

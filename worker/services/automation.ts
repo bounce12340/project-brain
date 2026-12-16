@@ -1,8 +1,10 @@
 import { recomputeAutoProgress } from "./auto-progress";
 import { userInProjectCompany } from "./workspace-scope";
+import { AgentQuotaError, connectionUsableFor, createAgentRun, dispatchAgentRun, type AgentConnectionRow } from "./agent-platform";
 
 export type TriggerType = "task_done" | "task_moved_to_stage" | "milestone_done" | "progress_reached";
-export type ActionType = "notify_user" | "assign_task_to" | "create_todo_for" | "log_update";
+export type ActionType = "notify_user" | "assign_task_to" | "create_todo_for" | "log_update" | "call_agent";
+export const ACTION_TYPES: ActionType[] = ["notify_user", "assign_task_to", "create_todo_for", "log_update", "call_agent"];
 
 export interface AutomationRuleLike {
   trigger_type: TriggerType;
@@ -35,7 +37,8 @@ export function ruleMatches(rule: AutomationRuleLike, event: AutomationEvent): b
 }
 
 export function isValidRuleCombination(trigger: TriggerType, action: ActionType): boolean {
-  return action !== "assign_task_to" || trigger === "task_done" || trigger === "task_moved_to_stage";
+  // 指派任務與派工給 agent 都需要一個具體的任務，只能接在任務事件後面。
+  return (action !== "assign_task_to" && action !== "call_agent") || trigger === "task_done" || trigger === "task_moved_to_stage";
 }
 
 interface StoredRule extends AutomationRuleLike {
@@ -44,6 +47,15 @@ interface StoredRule extends AutomationRuleLike {
   name: string;
   action_param_user: string | null;
   action_param_text: string | null;
+  action_param_agent: string | null;
+  created_by: string | null;
+}
+
+export interface AutomationRunOptions {
+  /** 有 env 才能派工給 agent；沒有的話 call_agent 規則略過。 */
+  env?: Env;
+  /** 讓 webhook 在回應送出後才呼叫；沒有的話派工留在佇列，由排程每 10 分鐘補送。 */
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 function id(prefix: string): string {
@@ -55,6 +67,7 @@ export async function runAutomationRules(
   actorId: string,
   projectId: string,
   events: AutomationEvent[],
+  options: AutomationRunOptions = {},
 ): Promise<number> {
   const rules = await db.prepare("SELECT * FROM automation_rules WHERE project_id=? AND enabled=1 ORDER BY created_at")
     .bind(projectId).all<StoredRule>();
@@ -78,6 +91,20 @@ export async function runAutomationRules(
     } else if (rule.action_type === "log_update") {
       await db.prepare("INSERT INTO progress_updates (id,project_id,author_id,content,progress_snapshot) SELECT ?,?,?,?,progress FROM projects WHERE id=?")
         .bind(id("upd"), projectId, actorId, rule.action_param_text || `自動化規則「${rule.name}」已觸發`, projectId).run();
+    } else if (rule.action_type === "call_agent" && rule.action_param_agent && event.taskId && options.env && rule.created_by) {
+      const project = await db.prepare("SELECT p.company_id,t.title FROM projects p JOIN tasks t ON t.project_id=p.id WHERE p.id=? AND t.id=?").bind(projectId, event.taskId).first<{ company_id: string; title: string }>();
+      const connection = project ? await db.prepare("SELECT * FROM agent_connections WHERE id=?").bind(rule.action_param_agent).first<AgentConnectionRow>() : null;
+      if (!project || !connection || !connectionUsableFor(connection, projectId, project.company_id)) continue;
+      try {
+        const runId = await createAgentRun(options.env, {
+          companyId: project.company_id, connection, projectId, taskId: event.taskId, trigger: "rule", createdBy: rule.created_by,
+          instruction: rule.action_param_text || `自動化規則「${rule.name}」觸發：請處理任務「${project.title}」。`,
+        });
+        if (options.waitUntil) options.waitUntil(dispatchAgentRun(options.env, runId));
+      } catch (error) {
+        if (error instanceof AgentQuotaError) continue;
+        throw error;
+      }
     } else continue;
     await db.prepare("INSERT INTO audit_log (id,user_id,action,entity_type,entity_id,summary) VALUES (?,?,?,?,?,?)")
       .bind(id("audit"), actorId, "automation_fired", "automation_rule", rule.id, `觸發規則「${rule.name}」`).run();
