@@ -10,6 +10,8 @@ import type { Metadata, ProjectDetail, Task, TaskComment } from "../types";
 import { relativeTime } from "../utils/localized";
 import { ProjectFiles } from "./ProjectFiles";
 import { SubtaskList } from "./SubtaskList";
+import { TaskAgentRuns } from "./TaskAgentRuns";
+import { AGENT_TEXT } from "../agents-i18n";
 import { TaskFieldInputs } from "./TaskFields";
 import { ErrorBox, Markdown } from "./UI";
 
@@ -232,6 +234,11 @@ export function TaskDrawer({ task, data, metadata, onClose, reload }: {
           </div>}
           <button className="btn mt-2" disabled={!comment.trim()} onClick={() => void sendComment()}>{t("task.sendComment")}</button>
         </div>}
+      </section>
+
+      <section className="mt-7 border-t pt-5" data-task-drawer-section="agents">
+        <h3 className="mb-3 font-bold">{AGENT_TEXT[lang].section}</h3>
+        <TaskAgentRuns taskId={task.id} />
       </section>
 
       <section className="mt-7 border-t pt-5">
