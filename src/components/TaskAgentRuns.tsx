@@ -10,7 +10,7 @@ const RichMarkdown = lazy(() => import("./RichMarkdown"));
 
 interface RunEvent { source: string; kind: string; content: string; created_at: string }
 interface AgentRun {
-  id: string; connection_name: string; trigger: string; instruction: string; status: string; attempts: number; last_error: string | null;
+  id: string; connection_name: string; delivery: string | null; trigger: string; instruction: string; status: string; attempts: number; last_error: string | null;
   created_at: string; created_by_name: string | null; events: RunEvent[]; can_cancel: boolean;
 }
 interface AgentSchedule {
@@ -105,7 +105,7 @@ export function TaskAgentRuns({ taskId }: { taskId: string }) {
           <p className="font-semibold">{run.connection_name}</p>
           <p className="text-xs text-star-dim">{text.requestedBy}：{run.created_by_name ?? ""} · {formatDate(run.created_at, true, lang)}{run.trigger && run.trigger !== "manual" ? ` · ${text.trigger[run.trigger] ?? run.trigger}` : ""}{run.attempts > 1 ? ` · ${text.attempts.replace("{count}", String(run.attempts))}` : ""}</p>
         </div>
-        <span className={`badge ${STATUS_STYLE[run.status] ?? ""}`}>{text.status[run.status] ?? run.status}</span>
+        <span className={`badge ${STATUS_STYLE[run.status] ?? ""}`}>{run.delivery === "mailbox" && run.status === "sent" ? text.mailboxWaiting : text.status[run.status] ?? run.status}</span>
       </div>
       <p className="mt-2 whitespace-pre-wrap text-sm">{run.instruction}</p>
       <ol className="mt-3 space-y-2 border-l border-nexus-line pl-3">{run.events.map((event, index) => <li key={index} className="text-sm">

@@ -31,3 +31,24 @@ describe("migration 0038：automation_rules 重建", () => {
     expect(raw.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%backup%'").all()).toEqual([]);
   });
 });
+
+describe("migration 0039：取件模式", () => {
+  it("既有 agent 預設為 webhook，參照它的排程與規則不受影響", () => {
+    const raw = new DatabaseSync(":memory:");
+    raw.exec("PRAGMA foreign_keys = ON");
+    const dir = new URL("../migrations/", import.meta.url);
+    const files = readdirSync(dir).filter((name) => name.endsWith(".sql")).sort();
+    for (const file of files.filter((name) => name < "0039")) applyMigration(raw, file, readFileSync(new URL(file, dir), "utf8"));
+    raw.exec(`INSERT INTO projects (id,name,description,group_id,owner_id,visibility,status,progress) VALUES ('p1','P','','grp_general','usr_admin','group','active',0);
+      INSERT INTO stages (id,project_id,name,color,position) VALUES ('s1','p1','進行中','#888',0);
+      INSERT INTO tasks (id,project_id,stage_id,title,position) VALUES ('t1','p1','s1','T',0);
+      INSERT INTO agent_connections (id,company_id,name,endpoint_url,signing_secret_ciphertext,created_by) VALUES ('a1','co_uic','agent','https://x.example/h','v1:x','usr_admin');
+      INSERT INTO agent_schedules (id,company_id,project_id,task_id,connection_id,instruction,frequency,time_of_day,next_run_at,created_by) VALUES ('s1','co_uic','p1','t1','a1','x','daily','09:00','2099-01-01T00:00:00Z','usr_admin');
+      INSERT INTO automation_rules (id,project_id,name,trigger_type,action_type,action_param_agent,created_by) VALUES ('r1','p1','派工','task_done','call_agent','a1','usr_admin');`);
+    for (const file of files.filter((name) => name >= "0039")) applyMigration(raw, file, readFileSync(new URL(file, dir), "utf8"));
+    expect(raw.prepare("SELECT delivery FROM agent_connections WHERE id='a1'").get()).toEqual({ delivery: "webhook" });
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM agent_schedules").get()).toEqual({ n: 1 });
+    expect(raw.prepare("SELECT action_param_agent FROM automation_rules WHERE id='r1'").get()).toEqual({ action_param_agent: "a1" });
+    expect(() => raw.exec("INSERT INTO agent_connections (id,company_id,name,endpoint_url,signing_secret_ciphertext,created_by,delivery) VALUES ('a2','co_uic','x','','','usr_admin','email')")).toThrow();
+  });
+});

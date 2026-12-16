@@ -92,8 +92,11 @@ export function validateHeaderName(raw: unknown): string | null {
 
 // ---------- 權限 ----------
 
+/** webhook：艾爾水晶主動呼叫；mailbox（取件模式）：放進收件匣，agent 經 MCP 連接器自己取件、回報。 */
+export type AgentDelivery = "webhook" | "mailbox";
+
 export interface AgentConnectionRow {
-  id: string; company_id: string; project_id: string | null; name: string; kind: string; endpoint_url: string;
+  id: string; company_id: string; project_id: string | null; name: string; kind: string; delivery: AgentDelivery; endpoint_url: string;
   auth_header_name: string | null; auth_header_ciphertext: string | null; signing_secret_ciphertext: string;
   enabled: number; created_by: string; created_at: string; updated_at: string;
 }
@@ -251,6 +254,12 @@ export async function dispatchAgentRun(env: Env, runId: string, fetcher?: typeof
     await env.DB.prepare("UPDATE agent_runs SET status='failed',last_error=?,updated_at=CURRENT_TIMESTAMP,completed_at=CURRENT_TIMESTAMP WHERE id=?").bind("agent 已停用或已刪除", run.id).run();
     await addRunEvent(env.DB, run.id, "system", "error", "派工失敗：agent 已停用或已刪除");
     return { ok: false, error: "agent 已停用或已刪除" };
+  }
+  if (connection.delivery === "mailbox") {
+    // 取件模式不呼叫外部網址：標成已送出（attempts=1，排程器不會重送），等 agent 經連接器取件。
+    await env.DB.prepare("UPDATE agent_runs SET status='sent',attempts=1,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='queued'").bind(run.id).run();
+    await addRunEvent(env.DB, run.id, "system", "dispatch", `已放入「${connection.name}」的收件匣，等待 agent 經艾爾水晶連接器取件`);
+    return { ok: true };
   }
   const task = run.task_id ? await env.DB.prepare("SELECT t.id,t.title,t.description,t.due_date,s.name AS stage_name FROM tasks t LEFT JOIN stages s ON s.id=t.stage_id WHERE t.id=?").bind(run.task_id)
     .first<{ id: string; title: string; description: string; due_date: string | null; stage_name: string | null }>() : null;
