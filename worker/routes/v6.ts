@@ -425,10 +425,11 @@ v6Routes.patch("/regwatch/:id", async (c) => {
   if (tooLongKeyPoints(body)) return c.json({ error: KEY_POINTS_TOO_LONG }, 422);
   const nextTitle = optionalString(body, "title") ?? current.title;
   const nextPoints = "key_points" in body ? optionalString(body, "key_points") : current.key_points;
-  // 原文改了，根據舊原文寫的摘要就不一定對：確認過的標成待確認（內容照常顯示），還沒確認的 AI 草稿重新起草。
+  // 原文改了，根據舊原文寫的摘要就不一定對：確認過的標成待確認（內容照常顯示）；還沒確認的 AI 草稿直接清掉重新起草，
+  // 否則改完馬上按核准，會把舊內容寫的摘要當成已確認。CASE 是防這段期間剛好有人確認了。
   const rewritten = nextTitle !== current.title || entryDate !== current.entry_date || (nextPoints ?? "") !== (current.key_points ?? "");
   const confirmed = Number(current.brief_confirmed) === 1;
-  const briefSql = !rewritten ? "" : confirmed ? ",brief_stale_at=CURRENT_TIMESTAMP" : ",brief_drafted_at=NULL,brief_attempted_at=NULL";
+  const briefSql = !rewritten ? "" : confirmed ? ",brief_stale_at=CURRENT_TIMESTAMP" : `,brief_drafted_at=NULL,brief_attempted_at=NULL,${["brief_title", "impact_level", "brief_impact", "brief_action"].map((column) => `${column}=CASE WHEN brief_confirmed=1 THEN ${column} END`).join(",")}`;
   try {
     await c.env.DB.prepare(`UPDATE reg_entries SET entry_date=?,entry_type=?,product_line=?,category=?,title=?,key_points=?,link=?${briefSql},updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?`)
       .bind(entryDate, type, line, "category" in body ? optionalString(body, "category") : current.category, nextTitle, nextPoints, nextLink, c.req.param("id"), user.company_id).run();

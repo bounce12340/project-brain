@@ -55,6 +55,8 @@ function ProjectBriefs({ projects, onSaved }: { projects: Project[]; onSaved(): 
   const ready = projects.filter((project) => project.headline && !briefNeedsReview(project));
   const toDraft = missing.filter((project) => !drafts[project.id]);
   const draftAll = async () => {
+    // 只需要記得這一輪期間存過的；名單每次都從還沒有結論的重新算。
+    saved.current.clear();
     stop.current = false; setError(""); setProgress({ done: 0, total: toDraft.length });
     const queue = [...toDraft];
     const worker = async () => {

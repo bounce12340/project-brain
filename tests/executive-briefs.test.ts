@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../worker/index";
 import { internalApi } from "../worker/mcp/internal-api";
 import { MCP_TOOLS, type ToolContext } from "../worker/mcp/tools";
+import { runAutomationRules } from "../worker/services/automation";
 import { draftPendingRegBriefs } from "../worker/services/briefs";
 import { sha256 } from "../worker/services/crypto";
 import type { AuthUser } from "../worker/types";
@@ -92,6 +93,10 @@ describe("專案的主管摘要", () => {
 
   it("判斷結論過期只看有人寫的進度，不看改名、完成紀錄與百分比；待決定的事重存一次就更新確認日期", async () => {
     await env.DB.prepare("INSERT INTO progress_updates (id,project_id,author_id,content,created_at) VALUES ('u1','p_all','ra','談好報價','2026-02-01 00:00:00'),('u2','p_all','ra','✔ 完成任務「送件」','2026-03-01 00:00:00'),('u3','p_all','ra','專案進度更新為 50%','2026-03-02 00:00:00')").run();
+    // 自動化規則寫的也不算，就算用的是自訂文字
+    await env.DB.prepare("INSERT INTO automation_rules (id,project_id,name,trigger_type,action_type,action_param_text,created_by) VALUES ('rule','p_all','記錄','milestone_done','log_update','自訂的文字','ra')").run();
+    expect(await runAutomationRules(env.DB, "ra", "p_all", [{ type: "milestone_done" } as never])).toBe(1);
+    expect(await one("SELECT COUNT(*) AS n FROM progress_updates WHERE content='自訂的文字'")).toMatchObject({ n: 1 });
     const row = (await request("qa", "GET", "/api/dashboard")).body.projects.find((item: { id: string }) => item.id === "p_all");
     expect(row.last_note_at).toBe("2026-02-01 00:00:00");
     await request("ra", "PUT", "/api/projects/p_all/brief", { decision_needed: "是否加購" });
@@ -194,6 +199,13 @@ describe("法規的主管摘要", () => {
   it("核准時畫面上沒看到的草稿不會被確認：頁面開著才起草、或被別人重寫過", async () => {
     await addReg("late", { status: "draft" });
     await addReg("changed", { ...brief, status: "draft" });
+    // 只差影響或要做的事一句，也算沒看過
+    for (const [id, field] of [["diff1", "brief_impact"], ["diff2", "brief_action"]]) {
+      await addReg(id, { ...brief, status: "draft", brief_drafted_at: "2026-12-01 00:00:00" });
+      await request("ra", "POST", `/api/regwatch/${id}/approve`, { ...brief, [field]: "畫面上的是舊的", project_ids: [] });
+      expect(await one("SELECT status,brief_confirmed FROM reg_entries WHERE id=?", id)).toEqual({ status: "published", brief_confirmed: 0 });
+      await env.DB.prepare("DELETE FROM reg_entries WHERE id=?").bind(id).run();
+    }
     expect((await request("ra", "GET", "/api/regwatch?view=drafts")).body.entries).toHaveLength(2);
     aiReply = aiSays({ ...brief, brief_title: "沒人看過", project_ids: [] });
     await draftPendingRegBriefs(env);
@@ -227,6 +239,12 @@ describe("法規的主管摘要", () => {
     await addReg("r2", { key_points: "QX-778 納入管制" });
     aiReply = aiSays({ ...brief, brief_impact: "QX-778 納入管制，公開專案要處理" });
     expect((await request("ra", "POST", "/api/ai/reg-brief", { entry_id: "r2" })).body.brief_impact).toContain("QX-778");
+    // 公開專案也有的產品、產品線這種一般用語不擋；名稱裡多一個空白也擋得住
+    await env.DB.prepare("UPDATE projects SET product='Salagen' WHERE id IN ('p_all','p_group')").run();
+    await env.DB.prepare("UPDATE projects SET product='醫療器材',name='Zeta  展延案' WHERE id='p_qa'").run();
+    await addReg("r3", { product_line: "醫療器材" });
+    aiReply = aiSays({ ...brief, brief_title: "醫療器材審查費調漲", brief_impact: "影響 Zeta 展延案", brief_action: "更新 Salagen 仿單" });
+    expect((await request("ra", "POST", "/api/ai/reg-brief", { entry_id: "r3" })).body).toMatchObject({ brief_title: "醫療器材審查費調漲", brief_impact: null, brief_action: "更新 Salagen 仿單" });
   });
 
   it("起草期間有人自己確認了，文字和連結都以人寫的為準", async () => {
@@ -250,6 +268,22 @@ describe("法規的主管摘要", () => {
     expect(await one("SELECT brief_drafted_at,brief_attempted_at FROM reg_entries WHERE id='ai'")).toEqual({ brief_drafted_at: null, brief_attempted_at: null });
     await request("ra", "PUT", "/api/regwatch/ok/brief", brief);
     expect((await one("SELECT brief_stale_at FROM reg_entries WHERE id='ok'"))!.brief_stale_at).toBeNull();
+  });
+
+  it("草稿改了原文後馬上核准，不會把舊原文的摘要當成已確認；起草期間改過原文的，下一輪用新原文重寫", async () => {
+    await addReg("d", { ...brief, status: "draft", brief_drafted_at: "2026-12-01 00:00:00" });
+    await request("ra", "PATCH", "/api/regwatch/d", { key_points: "改為 3/1 起調漲" });
+    expect((await request("ra", "GET", "/api/regwatch?view=drafts")).body.entries[0].brief_title).toBeNull();
+    await request("ra", "POST", "/api/regwatch/d/approve", { ...brief, project_ids: [] });
+    expect(await one("SELECT brief_title,brief_confirmed FROM reg_entries WHERE id='d'")).toEqual({ brief_title: null, brief_confirmed: 0 });
+    aiReply = aiSays({ ...brief, brief_title: "舊原文的摘要" });
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => { await request("ra", "PATCH", "/api/regwatch/d", { key_points: "再改成 5/1" }); return original(url, init); });
+    expect((await draftPendingRegBriefs(env)).drafted).toBe(0);
+    expect(await one("SELECT brief_title,brief_drafted_at FROM reg_entries WHERE id='d'")).toEqual({ brief_title: null, brief_drafted_at: null });
+    vi.stubGlobal("fetch", original);
+    expect((await draftPendingRegBriefs(env)).drafted).toBe(1);
+    expect(prompts.at(-1)!.user).toContain("再改成 5/1");
   });
 
   it("重點清單告訴每個人還有幾則沒整理；儀表板的總數是全部，只帶最新 3 則", async () => {

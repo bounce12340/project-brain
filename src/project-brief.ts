@@ -48,15 +48,19 @@ export function nextKeyDate<T extends BriefProject>(project: T): KeyDate<T> | nu
   return milestone && target ? (target.date < milestone.date ? target : milestone) : milestone ?? target;
 }
 
+/** 日期已過而且還在進行；做完或暫停的不算。 */
+export const isLate = (project: BriefProject, today: string): boolean => project.progress < 100 && project.status !== "paused" && (nextKeyDate(project)?.date ?? today) < today;
+
 function toItem<T extends BriefProject>(project: T, children: T[], today: string): BriefItem<T> {
   const all = [project, ...children];
   // 已經做完的（子）專案留著的舊燈號與舊日期不再算數；全部做完時才顯示原本的。
   const open = unfinished(all);
   const counted = open.length ? open : all;
   const lit = worstLit(counted);
-  const keyDate = counted.map(nextKeyDate).filter((value): value is KeyDate<T> => value !== null).sort((a, b) => a.date.localeCompare(b.date))[0] ?? null;
-  // 暫停的專案日期過了是預期中的事，不算逾期。
-  const overdue = open.some((entry) => entry.status !== "paused" && (nextKeyDate(entry)?.date ?? today) < today);
+  // 暫停的專案日期過了是預期中的事：不算逾期，也不蓋掉還在進行的那幾個的日期。
+  const running = open.filter((entry) => entry.status !== "paused");
+  const keyDate = (running.length ? running : counted).map(nextKeyDate).filter((value): value is KeyDate<T> => value !== null).sort((a, b) => a.date.localeCompare(b.date))[0] ?? null;
+  const overdue = running.some((entry) => isLate(entry, today));
   return { project, children, light: lit && lightOf(lit), lit, keyDate, overdue };
 }
 
@@ -97,8 +101,10 @@ export function buildBriefBoard<T extends BriefProject>(projects: T[], now = Dat
 
 /** 母專案那一列要不要多顯示一句子專案的結論：燈號來自子專案時說明原因；母專案自己沒寫時拿子專案的補上。 */
 export function childHeadline<T extends BriefProject>({ project, children, lit }: BriefItem<T>): T | null {
-  if (lit && lit.id !== project.id) return lit.headline ? lit : null;
-  return project.headline ? null : children.find((child) => child.headline) ?? null;
+  if (lit && lit.id !== project.id && lit.headline) return lit;
+  if (project.headline) return null;
+  const written = children.filter((child) => child.headline);
+  return unfinished(written)[0] ?? written[0] ?? null;
 }
 
 const hasHeadline = (item: BriefItem<BriefProject>): boolean => [item.project, ...item.children].some((project) => project.headline);

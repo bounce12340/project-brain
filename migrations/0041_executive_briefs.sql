@@ -7,6 +7,9 @@ ALTER TABLE projects ADD COLUMN headline_at TEXT;
 -- 「需要主管決定的事」最後一次有人寫下或確認的時間；放太久沒再確認時提醒負責人。
 ALTER TABLE projects ADD COLUMN decision_at TEXT;
 
+-- 自動化規則寫的進度紀錄（可能是使用者自訂的文字，從內容看不出來），判斷結論是否過期時不算有人寫了新進度。
+ALTER TABLE progress_updates ADD COLUMN automated INTEGER NOT NULL DEFAULT 0;
+
 -- 法規動態：白話標題、分級、對公司的影響、要做的事。
 -- brief_confirmed=0 是 AI 起草、還沒有人確認過的內容，只有法規維護者看得到。
 ALTER TABLE reg_entries ADD COLUMN brief_title TEXT;

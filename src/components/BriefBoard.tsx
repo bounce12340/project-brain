@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, today } from "../api";
 import { BRIEF_TEXT, fill } from "../brief-i18n";
 import { useLang } from "../i18n/LangContext";
-import { buildBriefBoard, childHeadline, headlineOutdated, missingHeadlines, nextKeyDate, QUIET_DAYS, shortDate, type BriefBucket, type BriefItem } from "../project-brief";
+import { buildBriefBoard, childHeadline, headlineOutdated, isLate, missingHeadlines, nextKeyDate, QUIET_DAYS, shortDate, type BriefBucket, type BriefItem } from "../project-brief";
 import { buildGlance, localDay } from "../project-glance";
 import type { Project, ProjectDetail } from "../types";
 import { ProjectGlance } from "./ProjectGlance";
@@ -34,7 +34,8 @@ export function BriefBoard({ projects, hiddenDecisions = 0, regulations }: { pro
       </li>)}</ul> : <p className="mt-1 text-sm text-star-dim">{text.noDecisions}{missing > 0 && ` ${fill(text.missingNote, { count: missing })}`}</p>}
       {hiddenDecisions > 0 && <p className="mt-2 text-sm font-semibold text-warn">{fill(text.hiddenDecisions, { count: hiddenDecisions })}</p>}
     </section>
-    <BriefSection title={text.section.attention} items={sections.attention} empty={text.noAttention} />
+    {/* 篩選後沒有專案時不寫「目前沒有有風險的專案」，那只是沒東西可看。 */}
+    {projects.length > 0 && <BriefSection title={text.section.attention} items={sections.attention} empty={text.noAttention} />}
     {sections.ongoing.length > 0 && <BriefSection title={text.section.ongoing} items={sections.ongoing} />}
     {regulations.total > 0 && <section className="panel" aria-label={text.regulations}>
       <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="font-bold">{text.regulations}<span className="ml-2 text-sm font-normal text-star-dim">{fill(regulations.total > regulations.items.length ? text.regulationsShown : text.regulationsTotal, { total: regulations.total, shown: regulations.items.length })}</span></h2><Link className="text-sm font-semibold text-psi hover:text-star" to="/regwatch">{text.moreRegulations} →</Link></div>
@@ -71,7 +72,7 @@ function BriefRow({ item }: { item: BriefItem<Project> }) {
   const { project, children } = item;
   const { lit, keyDate: next } = item;
   const now = today();
-  const late = next && next.date < now && next.project.progress < 100;
+  const late = next && isLate(next.project, now);
   // 燈號、日期、結論來自子專案時都標出是哪一個，免得和母專案的那一句對不起來。
   const from = childHeadline(item);
   return <li>
@@ -114,7 +115,7 @@ function BriefDetail({ project, subprojects }: { project: Project; subprojects: 
   return <div className="space-y-4 border-l-2 border-gold-dim pl-3 sm:pl-4">
     {error && <ErrorBox message={error} />}
     {project.decision_needed && block(text.decisions, <p className="text-sm">{project.decision_needed}</p>)}
-    {subprojects.length > 0 && <ul className="space-y-2">{subprojects.map((child) => { const next = nextKeyDate(child); const late = next && next.date < now && child.progress < 100; return <li className="text-sm" key={child.id}>
+    {subprojects.length > 0 && <ul className="space-y-2">{subprojects.map((child) => { const next = nextKeyDate(child); const late = isLate(child, now); return <li className="text-sm" key={child.id}>
       <span className="flex flex-wrap items-baseline gap-x-2"><Link className="font-semibold hover:text-psi" to={`/projects/${child.id}`}>{child.name}</Link>{child.progress < 100 && <HealthBadge health={child.health} at={child.health_at} />}<span className="text-xs text-star-dim">{fill(text.progress, { value: child.progress })}</span>{next && child.progress < 100 && <span className={`text-xs ${late ? "font-semibold text-danger" : "text-star-dim"}`}>{next.title ? text.next : text.target} {shortDate(next.date, now)}{late && ` ${text.overdue}`}</span>}</span>
       {child.headline && <span className="block">{child.headline}</span>}
       <HeadlineAge project={child} />

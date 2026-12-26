@@ -120,7 +120,8 @@ export function DashboardPage() {
     </div>}
     {error && <ErrorBox message={error} />}
     {licenseAlerts}
-    <div data-tour="kpi">{visible.length ? <BriefBoard projects={visible} hiddenDecisions={hiddenDecisions} regulations={data.regulations ?? { total: 0, items: [] }} /> : <Empty>{t(mine ? "dashboard.noMine" : "dashboard.noProjects")}</Empty>}</div>
+    <div data-tour="kpi" className="space-y-6">{!visible.length && <Empty>{t(mine ? "dashboard.noMine" : "dashboard.noProjects")}</Empty>}
+      {(visible.length > 0 || hiddenDecisions > 0 || (data.regulations?.total ?? 0) > 0) && <BriefBoard projects={visible} hiddenDecisions={hiddenDecisions} regulations={data.regulations ?? { total: 0, items: [] }} />}</div>
   </>;
   return <><PageHeader title={t("nav.dashboard")} description={t("dashboard.description")} actions={headerActions} />
     {/* 收文登記簿的一列：五個數字共用一張紙，用細線分欄，不再是五個一樣的方塊。 */}

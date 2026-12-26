@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BRIEF_TEXT, fill } from "../src/brief-i18n";
-import { briefReady, buildBriefBoard, canPrepareBrief, childHeadline, decisionStale, headlineOutdated, missingHeadlines, nextKeyDate, readDashboardView, shortDate, type BriefProject } from "../src/project-brief";
+import { briefReady, buildBriefBoard, canPrepareBrief, childHeadline, decisionStale, headlineOutdated, isLate, missingHeadlines, nextKeyDate, readDashboardView, shortDate, type BriefProject } from "../src/project-brief";
 
 const NOW = Date.parse("2026-12-26T04:00:00Z");
 const project = (id: string, extra: Partial<BriefProject> = {}): BriefProject => ({ id, name: id, status: "active", progress: 40, health: null, health_at: null, headline: null, headline_at: null, decision_needed: null, next_milestone: null, target_date: null, parent_id: null, last_activity_at: "2026-12-20 00:00:00", ...extra });
@@ -56,6 +56,9 @@ describe("儀表板主管版面的分區", () => {
     // 子專案逾期時母專案一起移過去，日期標出是哪個子專案；做完的子專案不算
     const parent = buildBriefBoard([project("母"), project("子", { parent_id: "母", ...late }), project("完", { parent_id: "母", progress: 100, target_date: "2026-01-01" })], NOW).sections.attention[0];
     expect(parent.keyDate).toMatchObject({ date: "2026-12-01", project: { id: "子" } });
+    // 暫停的子專案日期過了不算逾期，也不蓋掉母專案自己的日期
+    const running = buildBriefBoard([project("母", { target_date: "2027-01-15" }), project("停子", { parent_id: "母", status: "paused", target_date: "2026-11-16" })], NOW).sections.ongoing[0];
+    expect([running.keyDate?.date, isLate(project("停", { status: "paused", target_date: "2026-11-16" }), "2026-12-26")]).toEqual(["2027-01-15", false]);
     // 用台北日期判斷：UTC 還是 25 日、台北已經 26 日時，25 日到期就是逾期
     expect(ids(buildBriefBoard([project("昨天", { target_date: "2026-12-25" })], Date.parse("2026-12-25T17:00:00Z")).sections.attention)).toEqual(["昨天"]);
   });
@@ -77,6 +80,9 @@ describe("儀表板主管版面的分區", () => {
     expect([item.lit?.id, childHeadline(item)?.id]).toEqual(["子", "子"]);
     const [filled] = buildBriefBoard([project("母"), project("甲", { parent_id: "母" }), project("乙", { parent_id: "母", headline: "x" })], NOW).sections.ongoing;
     expect(childHeadline(filled)?.id).toBe("乙");
+    // 亮燈的子專案沒寫結論時，仍然帶出其他子專案的，和「已填寫」的計算一致；優先用還沒做完的
+    const [mixed] = buildBriefBoard([project("母"), project("完", { parent_id: "母", progress: 100, headline: "做完了" }), project("甲", { ...red }), project("乙", { parent_id: "母", headline: "x" })], NOW).sections.attention;
+    expect([mixed.lit?.id, childHeadline(mixed)?.id]).toEqual(["甲", "乙"]);
     expect(missingHeadlines(buildBriefBoard([project("母"), project("乙", { parent_id: "母", headline: "x" }), project("丙")], NOW))).toBe(1);
   });
 });

@@ -89,7 +89,7 @@ export async function runAutomationRules(
         .bind(id("todo"), rule.action_param_user, rule.action_param_text || `處理自動化：${rule.name}`, projectId).run();
       createdTodo = true;
     } else if (rule.action_type === "log_update") {
-      await db.prepare("INSERT INTO progress_updates (id,project_id,author_id,content,progress_snapshot) SELECT ?,?,?,?,progress FROM projects WHERE id=?")
+      await db.prepare("INSERT INTO progress_updates (id,project_id,author_id,content,progress_snapshot,automated) SELECT ?,?,?,?,progress,1 FROM projects WHERE id=?")
         .bind(id("upd"), projectId, actorId, rule.action_param_text || `自動化規則「${rule.name}」已觸發`, projectId).run();
     } else if (rule.action_type === "call_agent" && rule.action_param_agent && event.taskId && options.env && rule.created_by) {
       const project = await db.prepare("SELECT p.company_id,t.title FROM projects p JOIN tasks t ON t.project_id=p.id WHERE p.id=? AND t.id=?").bind(projectId, event.taskId).first<{ company_id: string; title: string }>();

@@ -212,15 +212,16 @@ interface BriefProjectRow { id: string; name: string; product: string | null; vi
 
 /**
  * 摘要是全公司看得到的文字，不能寫出只有某一組看得到的專案名稱或產品。提示詞已經要求不要寫，這裡再檢查一次。
- * 公告原文本來就有的字不算；太短的名稱（兩個字以下）多半是一般用語，不比對。
+ * 公告原文本來就有的字、全公司都看得到的專案也有的名稱不算；太短的名稱（兩個字以下）多半是一般用語，不比對。
  */
 export function mentionsRestrictedProject(text: string, projects: BriefProjectRow[], announcement: string): boolean {
-  const haystack = text.toLowerCase();
-  const source = announcement.toLowerCase();
-  return projects.filter((project) => project.visibility !== "all")
-    .flatMap((project) => [project.name, project.product ?? ""])
-    .map((value) => value.trim().toLowerCase())
-    .some((value) => [...value].length > 2 && haystack.includes(value) && !source.includes(value));
+  const normalize = (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase();
+  const namesOf = (rows: BriefProjectRow[]) => rows.flatMap((project) => [project.name, project.product ?? ""]).map(normalize);
+  const haystack = normalize(text);
+  const source = normalize(announcement);
+  const open = new Set(namesOf(projects.filter((project) => project.visibility === "all")));
+  return namesOf(projects.filter((project) => project.visibility !== "all"))
+    .some((value) => [...value].length > 2 && !open.has(value) && haystack.includes(value) && !source.includes(value));
 }
 
 /**
@@ -239,13 +240,15 @@ export async function draftRegBrief(env: Env, entryId: string, companyId: string
     { role: "user", content: JSON.stringify({ today: taipeiDate(), announcement: { title: entry.title, issued: entry.entry_date, product_line: entry.product_line, category: entry.category, key_points: (entry.key_points ?? "").slice(0, 8_000) }, company_projects: projects.map(({ id, name, product }) => ({ id, name, product })) }) },
   ], { json: true });
   // 走到這裡代表 AI 有回應；格式不對也記時間，排程不會一直重試同一則。
-  await db.prepare("UPDATE reg_entries SET brief_drafted_at=CURRENT_TIMESTAMP WHERE id=?").bind(entry.id).run();
+  // 起草期間原文被改過就不採用（也不記時間），下一輪會用新的原文重新起草。
+  const drafted = await db.prepare("UPDATE reg_entries SET brief_drafted_at=CURRENT_TIMESTAMP WHERE id=? AND title=? AND entry_date=? AND key_points IS ?").bind(entry.id, entry.title, entry.entry_date, entry.key_points).run();
+  if (!drafted.meta.changes) throw new BriefFormatError("起草期間原文已修改");
   const parsed = parseLooseJson<Record<string, unknown>>(text);
   const title = clip(parsed?.brief_title, "brief_title");
   if (!parsed || !title || !(IMPACT_LEVELS as readonly unknown[]).includes(parsed.impact_level)) throw new BriefFormatError("AI 摘要格式不正確");
   const known = new Set(projects.map((project) => project.id));
-  const announcement = `${entry.title}\n${entry.key_points ?? ""}`;
-  const leaks = (value: unknown) => typeof value === "string" && mentionsRestrictedProject(value.replace(/\s+/g, " "), projects, announcement);
+  const announcement = [entry.title, entry.product_line, entry.category, entry.key_points].filter(Boolean).join("\n");
+  const leaks = (value: unknown) => typeof value === "string" && mentionsRestrictedProject(value, projects, announcement);
   if (leaks(parsed.brief_title)) throw new BriefFormatError("AI 摘要的標題寫出了未公開給全公司的專案");
   const optional = (field: "brief_impact" | "brief_action") => leaks(parsed[field]) ? null : clip(parsed[field], field) || null;
   const draft = {
@@ -253,9 +256,9 @@ export async function draftRegBrief(env: Env, entryId: string, companyId: string
     project_ids: Array.isArray(parsed.project_ids) ? [...new Set(parsed.project_ids.filter((id): id is string => typeof id === "string" && known.has(id)))].slice(0, 20) : [],
   };
   // 每一句都檢查還沒被確認：起草期間有人存了自己的版本時，文字和連結都不能被草稿蓋掉。
-  const unconfirmed = "(SELECT brief_confirmed FROM reg_entries WHERE id=?)=0";
+  const unconfirmed = "EXISTS (SELECT 1 FROM reg_entries WHERE id=? AND brief_confirmed=0 AND brief_drafted_at IS NOT NULL)";
   await db.batch([
-    db.prepare("UPDATE reg_entries SET brief_title=?,impact_level=?,brief_impact=?,brief_action=? WHERE id=? AND brief_confirmed=0")
+    db.prepare("UPDATE reg_entries SET brief_title=?,impact_level=?,brief_impact=?,brief_action=? WHERE id=? AND brief_confirmed=0 AND brief_drafted_at IS NOT NULL")
       .bind(draft.brief_title, draft.impact_level, draft.brief_impact, draft.brief_action, entry.id),
     db.prepare(`DELETE FROM reg_entry_projects WHERE entry_id=? AND ${unconfirmed}`).bind(entry.id, entry.id),
     ...draft.project_ids.map((id) => db.prepare(`INSERT OR IGNORE INTO reg_entry_projects (entry_id,project_id) SELECT ?,? WHERE ${unconfirmed}`).bind(entry.id, id, entry.id)),
