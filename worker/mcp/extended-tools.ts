@@ -4,6 +4,7 @@ import { COURSE_CATEGORIES, MEETING_TEXT_FIELDS } from "../routes/meetings";
 import { ToolError, type McpTool, type JsonSchema } from "./protocol";
 import type { ToolContext } from "./tools";
 import { KEY_POINTS_MAX } from "../services/regwatch";
+import { BRIEF_LIMITS, IMPACT_LEVELS } from "../../src/brief-limits";
 import { webFetch, webSearch, webSearchEndpoint, WebSearchError, WEB_SEARCH_MAX_RESULTS } from "../services/web-search";
 
 interface Helpers {
@@ -201,7 +202,7 @@ export function extendedTools(helpers: Helpers): McpTool<ToolContext>[] {
     },
     {
       name: "update_regulation", title: "修改法規動態", write: true, idempotent: true,
-      description: "Change an existing regulatory update (法規動態): title, announcement date, product line, type, category, key points or source link. Only the fields you pass change; pass an empty string to clear category, key_points or link. A new key_points replaces the old text entirely; it is Markdown (headings, lists, bold, tables and links render on the website). Only RA/PV members and admins may edit, as on the website, and only entries of their own company. Published entries stay published and drafts stay drafts. Get ids from list_regulations (published) or create_regulation (drafts).",
+      description: "Change an existing regulatory update (法規動態): title, announcement date, product line, type, category, key points or source link. Only the fields you pass change; pass an empty string to clear category, key_points or link. A new key_points replaces the old text entirely; it is Markdown (headings, lists, bold, tables and links render on the website). Only RA/PV members and admins may edit, as on the website, and only entries of their own company. Published entries stay published and drafts stay drafts. brief_title, impact_level, brief_impact and brief_action are the plain-language brief senior managers read in the list without opening the entry; passing them replaces the whole brief and shows it to the company, so brief_title and impact_level go together. Get ids from list_regulations (published) or create_regulation (drafts).",
       inputSchema: schema({
         regulation_id: { ...identifier },
         title: { ...string(200), minLength: 1 },
@@ -211,17 +212,26 @@ export function extendedTools(helpers: Helpers): McpTool<ToolContext>[] {
         category: string(50, "分類短標籤；空字串代表清除"),
         key_points: string(KEY_POINTS_MAX, "新的重點全文（取代舊內容）；空字串代表清除"),
         link: { ...string(500), pattern: "^(https?://.*)?$", description: "來源網址；空字串代表清除" },
+        brief_title: string(BRIEF_LIMITS.brief_title, "主管摘要的白話標題，例如「西藥審查費 12/1 起調漲」"),
+        impact_level: { type: "string", enum: [...IMPACT_LEVELS], description: "action＝需行動、watch＝需留意、info＝僅供參考" },
+        brief_impact: string(BRIEF_LIMITS.brief_impact, "對公司的影響，一句話"),
+        brief_action: string(BRIEF_LIMITS.brief_action, "公司要做的事，一句話"),
       }, ["regulation_id"]),
       async run(args, ctx) {
-        const { regulation_id: rawId, ...fields } = args;
+        const { regulation_id: rawId, brief_title, impact_level, brief_impact, brief_action, ...fields } = args;
         const id = text(rawId);
-        if (!Object.keys(fields).length) throw new ToolError("沒有要修改的欄位");
+        const brief = Object.fromEntries(Object.entries({ brief_title, impact_level, brief_impact, brief_action }).filter(([, value]) => value !== undefined));
+        const hasBrief = Object.keys(brief).length > 0;
+        if (!Object.keys(fields).length && !hasBrief) throw new ToolError("沒有要修改的欄位");
+        if (hasBrief && (!text(brief_title) || !impact_level)) throw new ToolError("更新主管摘要時，白話標題與分級要一起提供");
         if (fields.entry_date !== undefined) checkDate(fields.entry_date);
         // 權限、公司範圍、連結格式、字數上限都由網站的 PATCH /api/regwatch/:id 判斷，與網站上編輯完全一致。
-        const result = await ctx.api.send<{ title: string; status: string }>("PATCH", `/api/regwatch/${encodeURIComponent(id)}`, fields);
-        const changed = Object.keys(fields);
+        let result: { title: string; status: string; brief_stale?: boolean } = { title: "", status: "" };
+        if (Object.keys(fields).length) result = await ctx.api.send<{ title: string; status: string; brief_stale?: boolean }>("PATCH", `/api/regwatch/${encodeURIComponent(id)}`, fields);
+        if (hasBrief) result = await ctx.api.send<{ title: string; status: string }>("PUT", `/api/regwatch/${encodeURIComponent(id)}/brief`, brief);
+        const changed = [...Object.keys(fields), ...Object.keys(brief)];
         await helpers.audit(ctx, "update_regulation", "reg_entry", id, `修改法規動態「${result.title}」（${changed.join("、")}）`);
-        return { ok: true, id, title: result.title, status: result.status === "draft" ? "待審草稿" : "已發布", changed, url: new URL(result.status === "draft" ? "/regwatch?view=drafts" : "/regwatch", ctx.baseUrl).href };
+        return { ok: true, id, title: result.title, status: result.status === "draft" ? "待審草稿" : "已發布", changed, ...(result.brief_stale ? { note: "這則的主管摘要是根據修改前的內容寫的，畫面上已標示待確認。內容若有影響，請一併更新 brief_title、impact_level、brief_impact、brief_action。" } : {}), url: new URL(result.status === "draft" ? "/regwatch?view=drafts" : "/regwatch", ctx.baseUrl).href };
       },
     },
     {

@@ -9,6 +9,7 @@ import { runAutomationRules, type AutomationEvent } from "../services/automation
 import { milestoneDateRangeError } from "../services/milestone-dates";
 import { progressAuditExcerpt } from "../services/progress-updates";
 import { parseHealth, refreshProjectHealth, HEALTH_LABEL } from "../services/project-health";
+import { parseProjectBrief, saveProjectBrief, setHealthWithBrief } from "../services/briefs";
 import { wouldCreateDependencyCycle, type DependencyEdge } from "../services/dependencies";
 import { activeUserInCompany } from "../services/tenant";
 
@@ -244,13 +245,40 @@ resourcesRoutes.post("/projects/:id/progress-updates", async (c) => {
   const snapshot = "progress_snapshot" in body ? boundedNumber(body, "progress_snapshot", 0, 100) : null;
   const health = parseHealth(body.health);
   if (health && typeof health === "object") return c.json(health, 422);
+  // 可以一併更新主管摘要（一句結論、需要決定的事），AI 連接器發進度時用。
+  const brief = parseProjectBrief(body);
+  if ("error" in brief) return c.json(brief, 422);
   const id = createId("upd");
   await c.env.DB.prepare("INSERT INTO progress_updates (id,project_id,author_id,content,progress_snapshot,health) VALUES (?,?,?,?,?,?)").bind(id, projectId, user.id, content, snapshot, health ?? null).run();
   if (snapshot !== null) await c.env.DB.prepare("UPDATE projects SET progress=? WHERE id=?").bind(snapshot, projectId).run();
   if (health) await refreshProjectHealth(c.env.DB, projectId);
+  await saveProjectBrief(c.env.DB, projectId, brief);
   await touchProject(c.env.DB, projectId);
   if (user.id !== access.owner_id) await writeAudit(c.env.DB, user, "support_update", "project", projectId, `${user.name} 支援填寫進度`);
   return c.json({ id }, 201);
+});
+
+/**
+ * 專案的主管摘要：一句結論、需要主管決定的事，可一併標燈號（燈號有變或已過期才會多寫一則進度紀錄）。
+ * 只改結論不算專案有進展，所以不更新 last_activity_at，停滯的專案不會因此看起來有在動。
+ */
+resourcesRoutes.put("/projects/:id/brief", async (c) => {
+  const projectId = c.req.param("id");
+  const user = c.get("user");
+  const access = await getProjectAccess(c.env.DB, projectId, user);
+  if (!access || !canViewProject(user, access)) return c.json({ error: "找不到專案" }, 404);
+  if (!canEditProgress(user, access)) return c.json({ error: "沒有編輯權限" }, 403);
+  const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
+  const brief = parseProjectBrief(body);
+  if ("error" in brief) return c.json(brief, 422);
+  const health = parseHealth(body.health);
+  if (health && typeof health === "object") return c.json(health, 422);
+  if (!Object.keys(brief).length && !health) return c.json({ error: "沒有要修改的內容" }, 422);
+  const healthLogged = health ? await setHealthWithBrief(c.env.DB, projectId, user.id, health, brief.headline ?? null) : false;
+  await saveProjectBrief(c.env.DB, projectId, brief);
+  if (healthLogged) await touchProject(c.env.DB, projectId);
+  await writeAudit(c.env.DB, user, "project_brief", "project", projectId, `更新主管摘要${brief.headline ? `：「${brief.headline}」` : ""}`);
+  return c.json({ ok: true, health_logged: healthLogged });
 });
 
 /**

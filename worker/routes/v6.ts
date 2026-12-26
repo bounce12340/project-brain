@@ -10,6 +10,7 @@ import { recomputeAutoProgress } from "../services/auto-progress";
 import { runAutomationRules } from "../services/automation";
 import { isIsoDate } from "../services/importer";
 import { activeUserInCompany } from "../services/tenant";
+import { dropUnreviewedLinks, hideUnconfirmedBrief, parseRegBrief, regKeySince, regProjects, replaceRegProjects } from "../services/briefs";
 
 export const v6Routes = new Hono<AppContext>();
 
@@ -318,6 +319,12 @@ v6Routes.get("/regwatch", async (c) => {
   const status = regwatchListStatus(user, c.req.query("view"));
   const conditions: string[] = ["r.status=?", "r.company_id=?"];
   const values: unknown[] = [status, user.company_id];
+  // key：給主管看的重點（已確認、需行動或需留意）；unbriefed：等維護者確認摘要的。兩者都只看最近一年。
+  const requestedView = c.req.query("view");
+  const keyView = requestedView === "key";
+  const unbriefedView = requestedView === "unbriefed" && canManage;
+  if (keyView) { conditions.push("r.brief_confirmed=1", "r.impact_level IN ('action','watch')", "r.entry_date>=?"); values.push(regKeySince()); }
+  if (unbriefedView) { conditions.push("(r.brief_confirmed=0 OR r.brief_stale_at IS NOT NULL)", "r.entry_date>=?"); values.push(regKeySince()); }
   const productLine = c.req.query("product_line");
   const entryType = c.req.query("entry_type");
   const year = c.req.query("year");
@@ -333,15 +340,18 @@ v6Routes.get("/regwatch", async (c) => {
     conditions.push("substr(r.entry_date,1,4)=?");
     values.push(year);
   }
-  if (keyword) { conditions.push("(r.title LIKE ? OR COALESCE(r.key_points,'') LIKE ?)"); values.push(`%${keyword}%`, `%${keyword}%`); }
+  if (keyword) { conditions.push("(r.title LIKE ? OR COALESCE(r.key_points,'') LIKE ? OR (r.brief_confirmed=1 AND COALESCE(r.brief_title,'') LIKE ?))"); values.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`); }
   const where = `WHERE ${conditions.join(" AND ")}`;
   const page = Math.max(1, Number(c.req.query("page")) || 1);
-  const [rows, total, pendingCount] = await Promise.all([
+  const [rows, total, pendingCount, unbriefedCount, unorganizedCount] = await Promise.all([
     c.env.DB.prepare(`SELECT r.*,CASE WHEN r.source='tfda_rss' THEN 'TFDA 自動抓取' ELSE COALESCE(u.name,'系統') END AS created_by_name
       FROM reg_entries r LEFT JOIN users u ON u.id=r.created_by ${where}
-      ORDER BY r.entry_date DESC,r.created_at DESC LIMIT 50 OFFSET ?`).bind(...values, (page - 1) * 50).all(),
+      ORDER BY ${keyView ? "CASE r.impact_level WHEN 'action' THEN 0 ELSE 1 END," : ""}r.entry_date DESC,r.created_at DESC LIMIT 50 OFFSET ?`).bind(...values, (page - 1) * 50).all(),
     c.env.DB.prepare(`SELECT COUNT(*) AS value FROM reg_entries r ${where}`).bind(...values).first<number>("value"),
     canManage ? c.env.DB.prepare("SELECT COUNT(*) AS value FROM reg_entries WHERE status='draft' AND company_id=?").bind(user.company_id).first<number>("value") : Promise.resolve(0),
+    canManage ? c.env.DB.prepare("SELECT COUNT(*) AS value FROM reg_entries WHERE status='published' AND (brief_confirmed=0 OR brief_stale_at IS NOT NULL) AND company_id=? AND entry_date>=?").bind(user.company_id, regKeySince()).first<number>("value") : Promise.resolve(0),
+    // 重點清單要讓每個人知道還有幾則沒整理，否則只確認了一兩則時看起來像全部都在這裡。
+    keyView ? c.env.DB.prepare("SELECT COUNT(*) AS value FROM reg_entries WHERE status='published' AND brief_confirmed=0 AND company_id=? AND entry_date>=?").bind(user.company_id, regKeySince()).first<number>("value") : Promise.resolve(0),
   ]);
   const entryIds = (rows.results as Array<{ id: string }>).map((entry) => entry.id);
   let attachments = new Map<string, RegwatchAttachment[]>();
@@ -353,7 +363,11 @@ v6Routes.get("/regwatch", async (c) => {
     ]);
     attachments = mergeRegwatchAttachments(junction.results, legacy.results);
   }
-  const entries = (rows.results as Array<Record<string, unknown>>).map((entry) => ({ ...entry, files: attachments.get(String(entry.id)) ?? [] }));
+  const linked = await regProjects(c.env.DB, entryIds, user);
+  const entries = (rows.results as Array<Record<string, unknown>>).map((entry) => ({
+    ...hideUnconfirmedBrief(entry, canManage), files: attachments.get(String(entry.id)) ?? [],
+    projects: canManage || Number(entry.brief_confirmed) === 1 ? linked.get(String(entry.id)) ?? [] : [],
+  }));
   return c.json({
     entries,
     page,
@@ -361,7 +375,9 @@ v6Routes.get("/regwatch", async (c) => {
     total_pages: Math.ceil((total ?? 0) / 50),
     can_manage: canManage,
     pending_count: canManage ? pendingCount ?? 0 : 0,
-    view: status === "draft" ? "drafts" : "published",
+    unbriefed_count: canManage ? unbriefedCount ?? 0 : 0,
+    ...(keyView ? { unorganized_count: unorganizedCount ?? 0 } : {}),
+    view: status === "draft" ? "drafts" : keyView ? "key" : unbriefedView ? "unbriefed" : "published",
   });
 });
 
@@ -408,15 +424,41 @@ v6Routes.patch("/regwatch/:id", async (c) => {
   if ("link" in body && nextLink && !safeHttpUrl(nextLink)) return c.json({ error: INVALID_LINK }, 422);
   if (tooLongKeyPoints(body)) return c.json({ error: KEY_POINTS_TOO_LONG }, 422);
   const nextTitle = optionalString(body, "title") ?? current.title;
+  const nextPoints = "key_points" in body ? optionalString(body, "key_points") : current.key_points;
+  // 原文改了，根據舊原文寫的摘要就不一定對：確認過的標成待確認（內容照常顯示）；還沒確認的 AI 草稿直接清掉重新起草，
+  // 否則改完馬上按核准，會把舊內容寫的摘要當成已確認。CASE 是防這段期間剛好有人確認了。
+  const rewritten = nextTitle !== current.title || entryDate !== current.entry_date || (nextPoints ?? "") !== (current.key_points ?? "");
+  const confirmed = Number(current.brief_confirmed) === 1;
+  const briefSql = !rewritten ? "" : confirmed ? ",brief_stale_at=CURRENT_TIMESTAMP" : `,brief_drafted_at=NULL,brief_attempted_at=NULL,${["brief_title", "impact_level", "brief_impact", "brief_action"].map((column) => `${column}=CASE WHEN brief_confirmed=1 THEN ${column} END`).join(",")}`;
   try {
-    await c.env.DB.prepare("UPDATE reg_entries SET entry_date=?,entry_type=?,product_line=?,category=?,title=?,key_points=?,link=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?")
-      .bind(entryDate, type, line, "category" in body ? optionalString(body, "category") : current.category, nextTitle, "key_points" in body ? optionalString(body, "key_points") : current.key_points, nextLink, c.req.param("id"), user.company_id).run();
+    await c.env.DB.prepare(`UPDATE reg_entries SET entry_date=?,entry_type=?,product_line=?,category=?,title=?,key_points=?,link=?${briefSql},updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?`)
+      .bind(entryDate, type, line, "category" in body ? optionalString(body, "category") : current.category, nextTitle, nextPoints, nextLink, c.req.param("id"), user.company_id).run();
   } catch (error) {
     if (error instanceof Error && error.message.includes("UNIQUE")) return c.json({ error: "相同日期與標題已存在" }, 422);
     throw error;
   }
   await writeAudit(c.env.DB, user, "update", "reg_entry", c.req.param("id"), `更新法規動態「${nextTitle}」`);
-  return c.json({ ok: true, id: c.req.param("id"), title: nextTitle, status: current.status });
+  return c.json({ ok: true, id: c.req.param("id"), title: nextTitle, status: current.status, ...(rewritten && confirmed ? { brief_stale: true } : {}) });
+});
+
+/** 確認法規的主管摘要（白話標題、分級、影響、要做的事、相關專案）。存檔就是確認，全公司看得到。 */
+v6Routes.put("/regwatch/:id/brief", async (c) => {
+  const user = c.get("user");
+  if (!canManageRegwatch(user)) return c.json({ error: "僅 RA/PV 組成員與管理員可維護法規動態" }, 403);
+  const entry = await c.env.DB.prepare("SELECT id,title,status,brief_confirmed FROM reg_entries WHERE id=? AND company_id=?").bind(c.req.param("id"), user.company_id).first<{ id: string; title: string; status: string; brief_confirmed: number }>();
+  if (!entry) return c.json({ error: "找不到法規動態" }, 404);
+  const input = parseRegBrief(await c.req.json().catch(() => ({})));
+  if ("error" in input) return c.json(input, 422);
+  if (input.project_ids) {
+    const failed = await replaceRegProjects(c.env.DB, entry.id, input.project_ids, user);
+    if (failed) return c.json(failed, 422);
+  }
+  await c.env.DB.prepare("UPDATE reg_entries SET brief_title=?,impact_level=?,brief_impact=?,brief_action=?,brief_confirmed=1,brief_stale_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+    .bind(input.brief_title, input.impact_level, input.brief_impact, input.brief_action, entry.id).run();
+  // 先確認再清：確認之後排程就不會再寫入這一則的連結。
+  if (!entry.brief_confirmed) await dropUnreviewedLinks(c.env.DB, entry.id, input.project_ids ?? []);
+  await writeAudit(c.env.DB, user, "reg_brief_confirm", "reg_entry", entry.id, `確認主管摘要「${input.brief_title}」：${entry.title}`);
+  return c.json({ ok: true, id: entry.id, title: entry.title, status: entry.status });
 });
 
 v6Routes.delete("/regwatch/:id", async (c) => {

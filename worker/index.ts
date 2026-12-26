@@ -14,6 +14,7 @@ import { regenerateMonthlyReports, regenerateWeeklyReports } from "./services/re
 import { scheduledJobForCron } from "./services/schedule";
 import { refreshStaleProjectRisks } from "./services/project-risk";
 import { runAgentScheduler } from "./services/agent-platform";
+import { draftPendingRegBriefs } from "./services/briefs";
 import { withSecurityHeaders } from "./services/security-headers";
 
 const app = new Hono<AppContext>();
@@ -88,6 +89,10 @@ export default {
       ctx.waitUntil(refreshStaleProjectRisks(env).then((result) => {
         if (result.analyzed || result.failed) console.log(JSON.stringify({ message: "AI 風險分析排程", ...result }));
       }).catch((error) => console.error(JSON.stringify({ message: "AI 風險分析排程失敗", error: String(error) }))));
+      // 每 10 分鐘替幾則還沒有主管摘要的法規起草（存成待確認，維護者確認後才對外顯示）。
+      ctx.waitUntil(draftPendingRegBriefs(env).then((result) => {
+        if (result.drafted || result.failed) console.log(JSON.stringify({ message: "法規摘要起草", ...result }));
+      }).catch((error) => console.error(JSON.stringify({ message: "法規摘要排程失敗", error: String(error) }))));
       // 每 10 分鐘：送出到期的 agent 排程，並補送沒送出去的派工（例如自動化規則建立、但當下沒送的）。
       ctx.waitUntil(runAgentScheduler(env).then((result) => {
         if (result.scheduled || result.skipped || result.sent) console.log(JSON.stringify({ message: "Agent 排程", ...result }));

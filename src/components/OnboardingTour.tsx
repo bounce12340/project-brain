@@ -31,14 +31,14 @@ export const TOUR_DEFINITIONS: Record<TourName, readonly TourStep[]> = {
   ],
   regulatory: [
     { selector: "[data-tour='regwatch-nav']", path: "/regwatch", text: { zh: "法規動態集中已發布公告與外部會議。", en: "Regulatory Watch collects published notices and external meetings." } },
-    { selector: "[data-tour='regwatch']", path: "/regwatch", text: { zh: "用產品線、類別、年、月與關鍵字縮小清單。", en: "Filter the list by product, type, year, month, or keyword." } },
-    { selector: "[data-tour='regwatch']", path: "/regwatch", text: { zh: "公告日期是發布日，不一定等於規定施行日。", en: "Announcement date is publication, not necessarily effective date." } },
+    { selector: "[data-tour='regwatch']", path: "/regwatch?view=all", text: { zh: "用產品線、類別、年、月與關鍵字縮小清單。", en: "Filter the list by product, type, year, month, or keyword." } },
+    { selector: "[data-tour='regwatch']", path: "/regwatch?view=all", text: { zh: "公告日期是發布日，不一定等於規定施行日。", en: "Announcement date is publication, not necessarily effective date." } },
     { selector: "[data-tour='regwatch-drafts']", path: "/regwatch?view=drafts", text: { zh: "TFDA 草稿核准前只供管理者檢查。", en: "TFDA drafts remain reviewer-only until approved." } },
     { selector: "[aria-label] [role='status']", path: "/regwatch?view=drafts", text: { zh: "批次選取可一次核准或刪除多則待審草稿。", en: "Batch selection approves or deletes several pending drafts." } },
     { selector: "[data-tour='regwatch-ai-mode']", path: "/regwatch", text: { zh: "AI 匯入可選單則，或依日期與標題拆成多則。", en: "AI import keeps one entry or splits by date and title." } },
     { selector: "[data-tour='regwatch-ai-mode']", path: "/regwatch", text: { zh: "檔案模式可合併分析最多五個 TXT 或 PDF。", en: "File mode can jointly analyze up to five TXT or PDF files." } },
-    { selector: "[data-tour='regwatch-attachments']", path: "/regwatch", text: { zh: "附件保留原始公告，供下載核對完整條文。", en: "Attachments preserve the source for full-text verification." } },
-    { selector: "[data-regwatch-row-delete]", path: "/regwatch", text: { zh: "刪除或駁回會留下墓碑，避免同一公告再次匯入。", en: "Delete or reject leaves a tombstone to prevent re-import." } },
+    { selector: "[data-tour='regwatch-attachments']", path: "/regwatch?view=all", text: { zh: "附件保留原始公告，供下載核對完整條文。", en: "Attachments preserve the source for full-text verification." } },
+    { selector: "[data-regwatch-row-delete]", path: "/regwatch?view=all", text: { zh: "刪除或駁回會留下墓碑，避免同一公告再次匯入。", en: "Delete or reject leaves a tombstone to prevent re-import." } },
   ],
 } as const;
 

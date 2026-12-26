@@ -34,7 +34,7 @@ export function RiskBadge({ level }: { level?: string | null }) {
 
 const HEALTH_DOT: Record<Health, string> = { on_track: "bg-ok", at_risk: "bg-warn", off_track: "bg-danger" };
 const HEALTH_TEXT: Record<Health, string> = { on_track: "text-ok", at_risk: "text-warn", off_track: "text-danger" };
-const HEALTH_KEY = { on_track: "health.onTrack", at_risk: "health.atRisk", off_track: "health.offTrack" } as const;
+export const HEALTH_KEY = { on_track: "health.onTrack", at_risk: "health.atRisk", off_track: "health.offTrack" } as const;
 
 /**
  * 狀態燈號：圓點＋文字（不只靠顏色）。沒標示過就不顯示；超過兩週沒再標示改成灰色「待更新」，

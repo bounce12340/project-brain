@@ -5,6 +5,7 @@ import { createId, writeAudit } from "../services/db";
 import { r2FileStore } from "../services/filestore";
 import { isIsoDate } from "../services/importer";
 import { canManageRegwatch, parseRegwatchDraftBatchInput, processRegwatchDraftBatch } from "../services/regwatch";
+import { dropUnreviewedLinks } from "../services/briefs";
 import { fetchTfdaDrafts } from "../services/tfda";
 import { chargeOrQuotaResponse } from "../services/ai-tenant";
 import { safeHttpUrl } from "../services/http";
@@ -163,10 +164,16 @@ v7Routes.post("/regwatch/drafts/batch", async (c) => {
 v7Routes.post("/regwatch/:id/approve", async (c) => {
   const user = c.get("user");
   if (!canManageRegwatch(user)) return c.json({ error: "僅 RA/PV 組成員與管理員可核准草稿" }, 403);
-  const entry = await c.env.DB.prepare("SELECT title,status FROM reg_entries WHERE id=? AND company_id=?").bind(c.req.param("id"), user.company_id).first<{ title: string; status: string }>();
+  const entry = await c.env.DB.prepare("SELECT title,status,brief_confirmed FROM reg_entries WHERE id=? AND company_id=?").bind(c.req.param("id"), user.company_id).first<{ title: string; status: string; brief_confirmed: number }>();
   if (!entry) return c.json({ error: "找不到法規動態" }, 404);
   if (entry.status !== "draft") return c.json({ error: "此法規動態不是待審草稿" }, 422);
-  await c.env.DB.prepare("UPDATE reg_entries SET status='published',updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND status='draft'").bind(c.req.param("id"), user.company_id).run();
+  const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
+  const shown = (field: string) => typeof body[field] === "string" && body[field] ? body[field] : null;
+  // 核准時一併確認摘要，但只限核准的人畫面上看到的那一份（內容逐欄相同）。排程可能在頁面開著時才寫入或重寫草稿，
+  // 沒看過的就只發布公告，摘要維持待確認。比對寫在 UPDATE 裡，不會有先讀後寫的空檔。批次核准不走這裡。
+  await c.env.DB.prepare("UPDATE reg_entries SET status='published',brief_confirmed=CASE WHEN brief_title IS NOT NULL AND impact_level IS NOT NULL AND brief_title IS ? AND impact_level IS ? AND brief_impact IS ? AND brief_action IS ? THEN 1 ELSE brief_confirmed END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND status='draft'").bind(shown("brief_title"), shown("impact_level"), shown("brief_impact"), shown("brief_action"), c.req.param("id"), user.company_id).run();
+  const briefConfirmed = Number(await c.env.DB.prepare("SELECT brief_confirmed AS value FROM reg_entries WHERE id=?").bind(c.req.param("id")).first<number>("value")) === 1;
+  if (briefConfirmed && !entry.brief_confirmed) await dropUnreviewedLinks(c.env.DB, c.req.param("id"), Array.isArray(body.project_ids) ? body.project_ids.filter((id): id is string => typeof id === "string") : []);
   await writeAudit(c.env.DB, user, "approve", "reg_entry", c.req.param("id"), `核准 TFDA 草稿「${entry.title}」`);
   return c.json({ ok: true });
 });
