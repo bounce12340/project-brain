@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BRIEF_TEXT, fill } from "../src/brief-i18n";
-import { briefReady, buildBriefBoard, headlineOutdated, nextKeyDate, readDashboardView, shortDate, type BriefProject } from "../src/project-brief";
+import { briefReady, buildBriefBoard, canPrepareBrief, childHeadline, decisionStale, headlineOutdated, missingHeadlines, nextKeyDate, readDashboardView, shortDate, type BriefProject } from "../src/project-brief";
 
 const NOW = Date.parse("2026-12-26T04:00:00Z");
 const project = (id: string, extra: Partial<BriefProject> = {}): BriefProject => ({ id, name: id, status: "active", progress: 40, health: null, health_at: null, headline: null, headline_at: null, decision_needed: null, next_milestone: null, target_date: null, parent_id: null, last_activity_at: "2026-12-20 00:00:00", ...extra });
@@ -45,7 +45,39 @@ describe("儀表板主管版面的分區", () => {
   it("同一區依下一個關鍵日期排序；沒有里程碑時用目標日", () => {
     const { sections } = buildBriefBoard([project("晚", { target_date: "2027-05-01" }), project("沒日期"), project("早", { next_milestone: { title: "送件", due_date: "2027-01-15" }, target_date: "2027-12-31" })], NOW);
     expect(ids(sections.ongoing)).toEqual(["早", "晚", "沒日期"]);
-    expect(nextKeyDate(sections.ongoing[0].project)).toEqual({ date: "2027-01-15", title: "送件" });
+    expect(nextKeyDate(sections.ongoing[0].project)).toMatchObject({ date: "2027-01-15", title: "送件" });
+  });
+
+  it("關鍵日期已過的移到需要注意，就算很久沒更新；暫停的除外；目標日比里程碑早時看目標日", () => {
+    const late = { next_milestone: { title: "送件", due_date: "2026-12-01" } };
+    const { sections } = buildBriefBoard([project("逾期", { ...late, last_activity_at: "2026-10-01 00:00:00" }), project("停", { ...late, status: "paused" }), project("今天", { target_date: "2026-12-26" })], NOW);
+    expect([ids(sections.attention), ids(sections.paused), ids(sections.ongoing)]).toEqual([["逾期"], ["停"], ["今天"]]);
+    expect(nextKeyDate(project("a", { target_date: "2026-12-16", next_milestone: { title: "收尾", due_date: "2027-02-01" } }))).toMatchObject({ date: "2026-12-16", title: null });
+    // 子專案逾期時母專案一起移過去，日期標出是哪個子專案；做完的子專案不算
+    const parent = buildBriefBoard([project("母"), project("子", { parent_id: "母", ...late }), project("完", { parent_id: "母", progress: 100, target_date: "2026-01-01" })], NOW).sections.attention[0];
+    expect(parent.keyDate).toMatchObject({ date: "2026-12-01", project: { id: "子" } });
+    // 用台北日期判斷：UTC 還是 25 日、台北已經 26 日時，25 日到期就是逾期
+    expect(ids(buildBriefBoard([project("昨天", { target_date: "2026-12-25" })], Date.parse("2026-12-25T17:00:00Z")).sections.attention)).toEqual(["昨天"]);
+  });
+
+  it("做完的子專案留著的舊燈號不會讓母專案一直在需要注意", () => {
+    const { sections } = buildBriefBoard([project("母", { health: "on_track", health_at: "2026-12-20 00:00:00" }), project("子", { parent_id: "母", progress: 100, health: "at_risk", health_at: "2026-12-20 00:00:00" })], NOW);
+    expect(ids(sections.ongoing)).toEqual(["母"]);
+    expect(sections.ongoing[0].lit?.id).toBe("母");
+  });
+
+  it("母專案暫停、子專案還在做時不收進暫停", () => {
+    const { sections } = buildBriefBoard([project("母", { status: "paused" }), project("子", { parent_id: "母" }), project("都停", { status: "paused" }), project("子停", { parent_id: "都停", status: "paused" })], NOW);
+    expect([ids(sections.ongoing), ids(sections.paused)]).toEqual([["母"], ["都停"]]);
+  });
+
+  it("燈號來自子專案時一併帶出那個子專案的結論；母專案沒寫時拿子專案的補上", () => {
+    const red = { parent_id: "母", health: "off_track", health_at: "2026-12-20 00:00:00" } as const;
+    const item = buildBriefBoard([project("母", { headline: "一切順利", health: "on_track", health_at: "2026-12-20 00:00:00" }), project("子", { ...red, headline: "卡在補件" })], NOW).sections.attention[0];
+    expect([item.lit?.id, childHeadline(item)?.id]).toEqual(["子", "子"]);
+    const [filled] = buildBriefBoard([project("母"), project("甲", { parent_id: "母" }), project("乙", { parent_id: "母", headline: "x" })], NOW).sections.ongoing;
+    expect(childHeadline(filled)?.id).toBe("乙");
+    expect(missingHeadlines(buildBriefBoard([project("母"), project("乙", { parent_id: "母", headline: "x" }), project("丙")], NOW))).toBe(1);
   });
 });
 
@@ -56,10 +88,25 @@ describe("主管摘要的小工具", () => {
     expect(shortDate("2026-03-31", "2026-12-26")).toBe("2026/3/31");
   });
 
-  it("結論之後又有新進度才算過期；同時寫入的不算", () => {
-    expect(headlineOutdated(project("a", { headline: "x", headline_at: "2026-12-20 00:00:00", last_activity_at: "2026-12-20 00:00:01" }))).toBe(false);
-    expect(headlineOutdated(project("a", { headline: "x", headline_at: "2026-12-20 00:00:00", last_activity_at: "2026-12-21 00:00:00" }))).toBe(true);
+  it("結論之後又有人寫進度才算過期；同時寫入的、改名之類的小更新不算", () => {
+    const at = { headline: "x", headline_at: "2026-12-20 00:00:00" };
+    expect(headlineOutdated(project("a", { ...at, last_note_at: "2026-12-20 00:00:01" }))).toBe(false);
+    expect(headlineOutdated(project("a", { ...at, last_note_at: "2026-12-21 00:00:00" }))).toBe(true);
+    expect(headlineOutdated(project("a", { ...at, last_note_at: null, last_activity_at: "2026-12-25 00:00:00" }))).toBe(false);
     expect(headlineOutdated(project("a"))).toBe(false);
+  });
+
+  it("待決定的事超過 14 天沒再確認就提醒", () => {
+    expect(decisionStale(project("a", { decision_needed: "x", decision_at: "2026-12-01 00:00:00" }), NOW)).toBe(true);
+    expect(decisionStale(project("a", { decision_needed: "x", decision_at: "2026-12-20 00:00:00" }), NOW)).toBe(false);
+    expect(decisionStale(project("a", { decision_at: "2026-12-01 00:00:00" }), NOW)).toBe(false);
+  });
+
+  it("可以填摘要的人與後端的編輯權一致：沒有自己專案的管理員可以，同組實習生不行", () => {
+    const target = { owner_id: "o", group_id: "g", member_ids: ["m"] };
+    const can = (id: string, role: string, group_id = "x") => canPrepareBrief(target, { id, role, group_id });
+    expect([can("a", "admin"), can("o", "member"), can("m", "intern"), can("z", "member", "g")]).toEqual([true, true, true, true]);
+    expect([can("z", "intern", "g"), can("z", "member"), canPrepareBrief(target, null)]).toEqual([false, false, false]);
   });
 
   it("自己選過的顯示方式優先；沒選過或讀不到時交給 briefReady 決定", () => {

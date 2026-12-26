@@ -226,12 +226,12 @@ export function extendedTools(helpers: Helpers): McpTool<ToolContext>[] {
         if (hasBrief && (!text(brief_title) || !impact_level)) throw new ToolError("更新主管摘要時，白話標題與分級要一起提供");
         if (fields.entry_date !== undefined) checkDate(fields.entry_date);
         // 權限、公司範圍、連結格式、字數上限都由網站的 PATCH /api/regwatch/:id 判斷，與網站上編輯完全一致。
-        let result = { title: "", status: "" };
-        if (Object.keys(fields).length) result = await ctx.api.send<{ title: string; status: string }>("PATCH", `/api/regwatch/${encodeURIComponent(id)}`, fields);
+        let result: { title: string; status: string; brief_stale?: boolean } = { title: "", status: "" };
+        if (Object.keys(fields).length) result = await ctx.api.send<{ title: string; status: string; brief_stale?: boolean }>("PATCH", `/api/regwatch/${encodeURIComponent(id)}`, fields);
         if (hasBrief) result = await ctx.api.send<{ title: string; status: string }>("PUT", `/api/regwatch/${encodeURIComponent(id)}/brief`, brief);
         const changed = [...Object.keys(fields), ...Object.keys(brief)];
         await helpers.audit(ctx, "update_regulation", "reg_entry", id, `修改法規動態「${result.title}」（${changed.join("、")}）`);
-        return { ok: true, id, title: result.title, status: result.status === "draft" ? "待審草稿" : "已發布", changed, url: new URL(result.status === "draft" ? "/regwatch?view=drafts" : "/regwatch", ctx.baseUrl).href };
+        return { ok: true, id, title: result.title, status: result.status === "draft" ? "待審草稿" : "已發布", changed, ...(result.brief_stale ? { note: "這則的主管摘要是根據修改前的內容寫的，畫面上已標示待確認。內容若有影響，請一併更新 brief_title、impact_level、brief_impact、brief_action。" } : {}), url: new URL(result.status === "draft" ? "/regwatch?view=drafts" : "/regwatch", ctx.baseUrl).href };
       },
     },
     {

@@ -47,7 +47,7 @@ generalRoutes.get("/dashboard", async (c) => {
     ids.length ? c.env.DB.prepare(`SELECT COUNT(*) AS value FROM progress_updates WHERE created_at>=? AND project_id IN (${inList})`).bind(weekAgo, ...ids).first<number>("value") : 0,
     // 每個專案最近的一個未完成里程碑，主管摘要的「下一關鍵」用。
     ids.length ? c.env.DB.prepare(`SELECT project_id,title,due_date FROM (SELECT project_id,title,COALESCE(end_date, due_date) AS due_date,ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY COALESCE(end_date, due_date), position) AS rn FROM milestones WHERE kind='milestone' AND done=0 AND COALESCE(end_date, due_date) IS NOT NULL AND project_id IN (${inList})) WHERE rn=1`).bind(...ids).all<{ project_id: string; title: string; due_date: string }>() : null,
-    c.env.DB.prepare("SELECT id,brief_title,brief_impact,brief_action,entry_date FROM reg_entries WHERE company_id=? AND status='published' AND brief_confirmed=1 AND impact_level='action' AND entry_date>=? ORDER BY entry_date DESC, created_at DESC LIMIT 20").bind(user.company_id, regKeySince(today)).all<Record<string, unknown>>(),
+    c.env.DB.prepare("SELECT id,brief_title,brief_impact,brief_action,entry_date,brief_stale_at,COUNT(*) OVER () AS total FROM reg_entries WHERE company_id=? AND status='published' AND brief_confirmed=1 AND impact_level='action' AND entry_date>=? ORDER BY entry_date DESC, created_at DESC LIMIT 3").bind(user.company_id, regKeySince(today)).all<{ total: number } & Record<string, unknown>>(),
   ]);
   const nextByProject = new Map((nextMilestones?.results ?? []).map((row) => [row.project_id, { title: row.title, due_date: row.due_date }]));
   overdue = overdueResult ?? 0;
@@ -67,7 +67,7 @@ generalRoutes.get("/dashboard", async (c) => {
     // member_ids 給「只看我負責的」用。專案清單端點本來就回這個欄位，不是新的暴露。
     projects: visible.map(({ member_ids_csv, ...row }) => ({ ...row, member_ids: member_ids_csv?.split(",").filter(Boolean) ?? [], next_milestone: nextByProject.get(row.id) ?? null })), recent_updates: updates,
     // 需行動的法規：儀表板只放前 3 則，總數讓畫面知道還有幾則。
-    regulations: { total: regActions.results.length, items: regActions.results.slice(0, 3) },
+    regulations: { total: regActions.results[0]?.total ?? 0, items: regActions.results.map(({ total: _total, ...item }) => item) },
     charts: { group_status: [...groupStatus.values()], clinical_enrollments: enrollments, bd_fees: fees },
     v6: { quarter, key_results: keyResults, license_alerts: licenseAlerts },
   });

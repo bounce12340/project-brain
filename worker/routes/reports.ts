@@ -12,7 +12,7 @@ import { accessFrom, projectRows } from "./projects";
 import { createId } from "../services/db";
 import { aiLanguageInstruction, draftFallback, normalizeAiLang, scheduleReason, taskFallback, type AiLang } from "../services/ai-language";
 import { analyzeProjectRisk } from "../services/project-risk";
-import { draftProjectBrief, draftRegBrief } from "../services/briefs";
+import { draftProjectBrief, draftRegBrief, visibleProjectIds } from "../services/briefs";
 import { canManageRegwatch } from "../services/regwatch";
 import { buildProgressLinksPrompt, progressLinksFallback, sanitizeProgressLinks, type ProgressLinkEvent, type ProgressLinkTask } from "../services/progress-links";
 import { MAX_CONTEXT_PROJECTS, MAX_HISTORY_TURNS, buildAssistantPrompt, buildPlanPrompt, type AssistantProjectSummary } from "../services/assistant";
@@ -257,7 +257,9 @@ aiRoutes.post("/reg-brief", async (c) => {
   if (!canManageRegwatch(user)) return c.json({ error: "僅 RA/PV 組成員與管理員可維護法規動態" }, 403);
   try {
     const draft = await draftRegBrief(c.env, entryId, user.company_id);
-    return draft ? c.json(draft) : c.json({ error: "找不到法規動態" }, 404);
+    if (!draft) return c.json({ error: "找不到法規動態" }, 404);
+    // 存下來的連結不動；回給畫面的只留這位使用者看得到的，否則存檔時會因為看不到的專案被擋。
+    return c.json({ ...draft, project_ids: await visibleProjectIds(c.env.DB, draft.project_ids, user) });
   } catch (error) {
     console.error(JSON.stringify({ message: "法規摘要起草失敗", entry_id: entryId, error: error instanceof Error ? error.message : String(error) }));
     return c.json({ error: "AI 暫時無法起草，請自行填寫或稍後再試" }, 503);

@@ -38,7 +38,7 @@ class TestD1 {
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         status TEXT NOT NULL, source TEXT NOT NULL, source_ref TEXT, company_id TEXT,
         brief_title TEXT, impact_level TEXT, brief_impact TEXT, brief_action TEXT,
-        brief_confirmed INTEGER NOT NULL DEFAULT 0, brief_drafted_at TEXT
+        brief_confirmed INTEGER NOT NULL DEFAULT 0, brief_drafted_at TEXT, brief_attempted_at TEXT, brief_stale_at TEXT
       );
       CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL);
       CREATE TABLE reg_entry_projects (entry_id TEXT NOT NULL, project_id TEXT NOT NULL);

@@ -11,6 +11,7 @@ import { extendedTools } from "./extended-tools";
 import { stageColorFor } from "../services/stage-colors";
 import { HEALTH_LABEL, HEALTH_VALUES, type Health } from "../services/project-health";
 import { BRIEF_LIMITS } from "../../src/brief-limits";
+import { localDay } from "../../src/project-glance";
 
 /**
  * 艾爾水晶提供給 AI 的工具。讀取類只查看；寫入類需要 mcp:write，每一筆都寫稽核紀錄，
@@ -34,7 +35,7 @@ interface ProjectListRow extends ProjectSummary {
   last_activity_at: string; goal_summary: string; member_ids: string[]; parent_id?: string | null;
   health?: Health | null; health_at?: string | null;
   risk_level?: RiskLevel | null; risk_summary?: string | null; risk_suggestions?: string | null; risk_updated_at?: string | null;
-  headline?: string | null; headline_at?: string | null; decision_needed?: string | null;
+  headline?: string | null; headline_at?: string | null; decision_needed?: string | null; decision_at?: string | null;
 }
 interface Stage { id: string; name: string; position: number }
 interface TaskRow { id: string; stage_id: string; title: string; description: string; done: number; start_date: string | null; due_date: string | null; assignee_name: string | null; fields?: Record<string, string> }
@@ -274,8 +275,8 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
         status: STATUS_LABEL[project.status] ?? project.status,
         ...(project.health ? { health: HEALTH_LABEL[project.health], health_since: project.health_at?.slice(0, 10) } : {}),
         ...(project.risk_level ? { ai_risk: { level: RISK_LABEL[project.risk_level], summary: project.risk_summary ?? "", suggestions: riskSuggestions(project.risk_suggestions), analyzed_at: project.risk_updated_at?.slice(0, 10) ?? null } } : {}),
-        ...(project.headline ? { headline: project.headline, headline_at: project.headline_at?.slice(0, 10) } : {}),
-        ...(project.decision_needed ? { decision_needed: project.decision_needed } : {}),
+        ...(project.headline ? { headline: project.headline, headline_at: localDay(project.headline_at) } : {}),
+        ...(project.decision_needed ? { decision_needed: project.decision_needed, decision_at: localDay(project.decision_at) } : {}),
         progress: project.progress, progress_mode: project.progress_mode === "auto" ? (detail.children?.length ? "自動（依任務與里程碑，含子專案）" : "自動（依任務與里程碑）") : "手動",
         start_date: project.start_date, target_date: project.target_date, product: project.product || undefined, site: project.site || undefined,
         background: project.description || null, objective: project.goal_summary || null,
@@ -357,7 +358,9 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
       const project = await resolveProject(ctx, args.project);
       const { id } = await ctx.api.send<{ id: string }>("POST", `/api/projects/${project.id}/progress-updates`, { content: text(args.content), ...(args.health ? { health: args.health } : {}), ...(args.headline !== undefined ? { headline: args.headline } : {}), ...(args.decision_needed !== undefined ? { decision_needed: args.decision_needed } : {}) });
       await audit(ctx, "add_progress_update", "progress_update", id, `新增進度紀錄到「${project.name}」`);
-      return { ok: true, id, project: project.name };
+      // 沒提到「需要決定的事」時，把還掛著的那件帶回來，免得已經決定的事一直留在主管的畫面上。
+      const open = args.decision_needed === undefined ? (await loadProject(ctx, project.id, "core")).project.decision_needed : null;
+      return { ok: true, id, project: project.name, ...(open ? { open_decision: open, note: "主管的畫面上還列著這件待決定的事。如果已經決定，可以用 decision_needed 空字串清除。" } : {}) };
     },
   }),
   tool({

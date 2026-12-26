@@ -6,10 +6,9 @@ import { BRIEF_TEXT, fill } from "../brief-i18n";
 import { draftProjectBrief, ProjectBriefEditor, type ProjectBriefDraft } from "../components/ProjectBrief";
 import { RegBriefEditor, RegDetails } from "../components/RegBrief";
 import { Empty, ErrorBox, HealthBadge, Loading, PageHeader } from "../components/UI";
-import { isMine } from "../dashboard-filter";
 import { useLang } from "../i18n/LangContext";
 import { ongoingOnly } from "../project-archive";
-import { headlineOutdated } from "../project-brief";
+import { briefNeedsReview, canPrepareBrief } from "../project-brief";
 import type { Project, RegEntry } from "../types";
 
 /** 一次同時起草幾個專案：太多會讓語言模型排隊逾時。 */
@@ -28,9 +27,8 @@ export function BriefsPage() {
   const loadProjects = () => api<{ projects: Project[] }>("/projects").then((result) => setProjects(result.projects)).catch(fail);
   const loadRegs = () => api<{ entries: RegEntry[]; unbriefed_count: number; can_manage: boolean }>("/regwatch?view=unbriefed").then((result) => setRegs({ entries: result.can_manage ? result.entries : [], count: result.unbriefed_count, can_manage: result.can_manage })).catch(fail);
   useEffect(() => { void loadProjects(); void loadRegs(); }, []);
-  // 自己負責或參與的；管理員看全部。沒有編輯權的存檔時後端會擋。
-  const editable = useMemo(() => ongoingOnly(projects ?? []).filter((project) => project.progress < 100 && (user?.role === "admin" || isMine(project, user?.id) || project.group_id === user?.group_id)), [projects, user]);
-  const pending = editable.filter((project) => !project.headline || headlineOutdated(project));
+  const editable = useMemo(() => ongoingOnly(projects ?? []).filter((project) => project.progress < 100 && canPrepareBrief(project, user)), [projects, user]);
+  const pending = editable.filter((project) => !project.headline || briefNeedsReview(project));
   const tab = params.get("tab") === "regulations" && regs?.can_manage ? "regulations" : "projects";
   if (!projects || !regs) return error ? <ErrorBox message={error} /> : <Loading />;
   const tabs = [["projects", fill(text.tabProjects, { count: pending.length })], ...(regs.can_manage ? [["regulations", fill(text.tabRegulations, { count: regs.count })]] : [])];
@@ -50,9 +48,11 @@ function ProjectBriefs({ projects, onSaved }: { projects: Project[]; onSaved(): 
   const [error, setError] = useState("");
   const stop = useRef(false);
   useEffect(() => () => { stop.current = true; }, []);
+  // 批次起草期間使用者可能已經自己存了某一案，那一案就不再起草，也不把草稿塞回去。
+  const saved = useRef(new Set<string>());
   const missing = projects.filter((project) => !project.headline);
-  const outdated = projects.filter((project) => project.headline && headlineOutdated(project));
-  const ready = projects.filter((project) => project.headline && !headlineOutdated(project));
+  const outdated = projects.filter((project) => project.headline && briefNeedsReview(project));
+  const ready = projects.filter((project) => project.headline && !briefNeedsReview(project));
   const toDraft = missing.filter((project) => !drafts[project.id]);
   const draftAll = async () => {
     stop.current = false; setError(""); setProgress({ done: 0, total: toDraft.length });
@@ -60,7 +60,7 @@ function ProjectBriefs({ projects, onSaved }: { projects: Project[]; onSaved(): 
     const worker = async () => {
       for (let next = queue.shift(); next && !stop.current; next = queue.shift()) {
         const { id, name } = next;
-        try { const draft = await draftProjectBrief(id, lang); setDrafts((current) => ({ ...current, [id]: draft })); } catch (cause) { setError(`${name}：${cause instanceof Error ? cause.message : text.failed}`); }
+        if (!saved.current.has(id)) try { const draft = await draftProjectBrief(id, lang); if (!saved.current.has(id)) setDrafts((current) => ({ ...current, [id]: draft })); } catch (cause) { setError(`${name}：${cause instanceof Error ? cause.message : text.failed}`); }
         setProgress((current) => current && { ...current, done: current.done + 1 });
       }
     };
@@ -69,7 +69,7 @@ function ProjectBriefs({ projects, onSaved }: { projects: Project[]; onSaved(): 
   };
   const card = (project: Project, label: string, tone: string) => <article className="panel" key={project.id}>
     <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2"><h2 className="font-bold"><Link className="hover:text-psi" to={`/projects/${project.id}`}>{project.name}</Link></h2><span className="flex items-center gap-3"><HealthBadge health={project.health} at={project.health_at} /><span className={`text-xs font-semibold ${tone}`}>{label}</span></span></div>
-    <ProjectBriefEditor project={project} draft={drafts[project.id]} onSaved={() => { setDrafts(({ [project.id]: _saved, ...rest }) => rest); void onSaved(); }} />
+    <ProjectBriefEditor project={project} draft={drafts[project.id]} onSaved={() => { saved.current.add(project.id); setDrafts(({ [project.id]: _saved, ...rest }) => rest); void onSaved(); }} />
   </article>;
   return <div className="space-y-4">
     {error && <ErrorBox message={error} />}
@@ -88,7 +88,7 @@ function RegulationBriefs({ entries, projects, onSaved }: { entries: RegEntry[];
   const choices = useMemo(() => ongoingOnly(projects).map(({ id, name }) => ({ id, name })), [projects]);
   if (!entries.length) return <Empty>{text.regulationsDone}</Empty>;
   return <div className="space-y-4">{entries.map((entry) => <article className="panel" key={entry.id}>
-    <p className="text-xs text-star-dim">{entry.product_line} · {entry.entry_date}</p>
+    <p className="text-xs text-star-dim">{entry.product_line} · {entry.entry_date}{!!entry.brief_confirmed && entry.brief_stale_at && <span className="ml-2 font-semibold text-warn">{text.regStale}</span>}</p>
     <h2 className="mb-3 mt-1 text-sm">{entry.title}</h2>
     <RegBriefEditor entry={entry} projects={choices} onSaved={() => void onSaved()} />
     {entry.key_points && <details className="mt-4"><summary className="cursor-pointer text-sm font-semibold text-psi">{text.readOriginal}</summary><div className="mt-3"><RegDetails entry={entry} /></div></details>}

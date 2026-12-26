@@ -4,6 +4,8 @@
 ALTER TABLE projects ADD COLUMN headline TEXT;
 ALTER TABLE projects ADD COLUMN decision_needed TEXT;
 ALTER TABLE projects ADD COLUMN headline_at TEXT;
+-- 「需要主管決定的事」最後一次有人寫下或確認的時間；放太久沒再確認時提醒負責人。
+ALTER TABLE projects ADD COLUMN decision_at TEXT;
 
 -- 法規動態：白話標題、分級、對公司的影響、要做的事。
 -- brief_confirmed=0 是 AI 起草、還沒有人確認過的內容，只有法規維護者看得到。
@@ -14,6 +16,10 @@ ALTER TABLE reg_entries ADD COLUMN brief_action TEXT;
 ALTER TABLE reg_entries ADD COLUMN brief_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (brief_confirmed IN (0,1));
 -- 排程起草的時間；AI 回的格式不對也會記，免得同一則每 10 分鐘重試一次。
 ALTER TABLE reg_entries ADD COLUMN brief_drafted_at TEXT;
+-- 排程最近一次嘗試起草的時間：AI 每次都拒絕的那一則會排到後面，不會擋住其他則。
+ALTER TABLE reg_entries ADD COLUMN brief_attempted_at TEXT;
+-- 摘要確認之後原文又改過：摘要照常顯示但標示待確認，維護者再存一次就清掉。
+ALTER TABLE reg_entries ADD COLUMN brief_stale_at TEXT;
 CREATE INDEX idx_reg_entries_brief ON reg_entries(company_id, status, brief_confirmed, impact_level);
 
 -- 法規影響到哪些專案。

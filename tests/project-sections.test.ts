@@ -36,7 +36,8 @@ function app() {
   return { instance, statements };
 }
 
-const touched = (statements: string[], table: string) => statements.some((sql) => sql.includes(table));
+// 專案本身那一列會用子查詢帶出「最近一則人寫的進度時間」，那不是在載入進度紀錄清單，所以不算。
+const touched = (statements: string[], table: string) => statements.some((sql) => !sql.includes("AS last_note_at") && sql.includes(table));
 
 describe("requestedSections", () => {
   it("returns every section when the caller does not ask, keeping old clients working", () => {

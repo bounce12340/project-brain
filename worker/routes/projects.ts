@@ -65,6 +65,8 @@ interface ProjectRow {
   member_ids_csv: string | null;
   /** 專案組別所屬的公司。 */
   company_id: string;
+  /** 最近一則有人寫的進度紀錄時間（不含系統自動寫的完成紀錄與百分比變動），用來判斷主管摘要是否過期。 */
+  last_note_at: string | null;
 }
 
 interface ProgressUpdateRow {
@@ -90,7 +92,8 @@ export function accessFrom(row: ProjectRow): ProjectAccess {
 
 const PROJECT_ROW_SELECT = `
   SELECT p.*, u.name AS owner_name, g.name AS group_name, g.type AS group_type, g.company_id AS company_id,
-         GROUP_CONCAT(pm.user_id) AS member_ids_csv
+         GROUP_CONCAT(pm.user_id) AS member_ids_csv,
+         (SELECT MAX(pu.created_at) FROM progress_updates pu WHERE pu.project_id = p.id AND pu.content NOT LIKE '✔ 完成%' AND pu.content NOT GLOB '專案進度更新為 [0-9]*%') AS last_note_at
   FROM projects p JOIN users u ON u.id = p.owner_id JOIN groups g ON g.id = p.group_id
   LEFT JOIN project_members pm ON pm.project_id = p.id
 `;

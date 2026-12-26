@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
-import { BRIEF_TEXT } from "../brief-i18n";
+import { BRIEF_TEXT, fill } from "../brief-i18n";
 import { BRIEF_LIMITS, IMPACT_LEVELS, type ImpactLevel } from "../brief-limits";
 import { useLang, useT } from "../i18n/LangContext";
 import type { RegEntry } from "../types";
@@ -25,6 +25,7 @@ export function RegBriefBody({ entry }: { entry: RegEntry }) {
   const { lang } = useLang();
   const text = BRIEF_TEXT[lang];
   return <>
+    {!!entry.brief_confirmed && entry.brief_stale_at && <span className="mt-0.5 block text-xs text-warn">{text.regStale}</span>}
     {entry.brief_impact && <span className="mt-1 block text-sm">{entry.brief_impact}</span>}
     {entry.brief_action && <span className="mt-0.5 block text-sm"><span className="font-semibold">{text.action}：</span>{entry.brief_action}</span>}
   </>;
@@ -48,24 +49,37 @@ export function RegDetails({ entry }: { entry: RegEntry }) {
   </div>;
 }
 
-/** 法規「重點」清單：不點開就看得到結論；點開先看公文名稱與相關專案，完整整理再點一層。 */
-export function KeyRegulations({ onEmpty }: { onEmpty(): void }) {
+interface KeyPage { entries: RegEntry[]; total_pages: number; unorganized_count?: number }
+
+/** 重點清單每頁 50 則；全部取回來再分區，否則標題上的則數不對，後面的也看不到。 */
+async function loadKeyRegulations(): Promise<{ entries: RegEntry[]; unorganized: number }> {
+  const first = await api<KeyPage>("/regwatch?view=key");
+  const byId = new Map(first.entries.map((entry) => [entry.id, entry]));
+  for (let page = 2; page <= first.total_pages; page += 1) for (const entry of (await api<KeyPage>(`/regwatch?view=key&page=${page}`)).entries) byId.set(entry.id, entry);
+  return { entries: [...byId.values()], unorganized: first.unorganized_count ?? 0 };
+}
+
+/**
+ * 法規「重點」清單：不點開就看得到結論；點開先看公文名稱與相關專案，完整整理再點一層。
+ * onEmpty 只在自動進到這一頁時給：還沒有任何重點就切到「全部」。使用者自己點過來的，留在這裡說明是空的。
+ */
+export function KeyRegulations({ onEmpty }: { onEmpty?(): void }) {
   const { lang } = useLang();
   const text = BRIEF_TEXT[lang];
   const [entries, setEntries] = useState<RegEntry[] | null>(null);
+  const [unorganized, setUnorganized] = useState(0);
   const [open, setOpen] = useState("");
   const [details, setDetails] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     let alive = true;
-    // 還沒有任何確認過的重點時直接切到「全部」，不要讓人看到空白頁。
-    api<{ entries: RegEntry[] }>("/regwatch?view=key").then((result) => { if (!alive) return; if (result.entries.length) setEntries(result.entries); else onEmpty(); }).catch((cause) => { if (alive) setError(cause instanceof Error ? cause.message : text.failed); });
+    loadKeyRegulations().then((result) => { if (!alive) return; if (!result.entries.length && onEmpty) { onEmpty(); return; } setUnorganized(result.unorganized); setEntries(result.entries); }).catch((cause) => { if (alive) setError(cause instanceof Error ? cause.message : text.failed); });
     return () => { alive = false; };
   }, []);
   if (error) return <ErrorBox message={error} />;
   if (!entries) return <Loading />;
-  return <div data-tour="regwatch-attachments" className="space-y-6">
-    <p className="text-sm text-star-dim">{text.keyIntro}</p>
+  return <div className="space-y-6">
+    <p className="text-sm text-star-dim">{text.keyIntro}{unorganized > 0 && <span className="ml-1 font-semibold text-warn">{fill(text.unorganized, { count: unorganized })}</span>}</p>
     {(["action", "watch"] as const).map((level) => {
       const items = entries.filter((entry) => entry.impact_level === level);
       return items.length > 0 && <section className="panel" aria-label={text.level[level]} key={level}>
@@ -119,7 +133,7 @@ export function RegBriefEditor({ entry, projects, onSaved, onCancel }: { entry: 
   return <div className="space-y-3">
     {error && <ErrorBox message={error} />}
     <BriefField id={`reg-title-${entry.id}`} label={text.briefTitle} value={title} limit={BRIEF_LIMITS.brief_title} placeholder={text.briefTitlePlaceholder} disabled={disabled} onChange={setTitle} />
-    <div><p className="label">{text.levelLabel}</p><div role="radiogroup" aria-label={text.levelLabel} className="flex flex-wrap gap-2">{IMPACT_LEVELS.map((value) => <button key={value} type="button" role="radio" aria-checked={level === value} disabled={disabled} className={`inline-flex items-center gap-1.5 rounded-control border px-3 py-1.5 text-sm ${level === value ? `border-current bg-nexus-raised font-semibold ${LEVEL_TEXT[value]}` : "border-nexus-line text-star-dim hover:text-star"}`} onClick={() => setLevel(value)}><span aria-hidden="true" className={`inline-block h-2.5 w-2.5 rounded-full ${LEVEL_DOT[value]}`} />{text.level[value]}</button>)}</div></div>
+    <div><p className="label">{text.levelLabel}</p><div role="radiogroup" aria-label={text.levelLabel} className="flex flex-wrap gap-2">{IMPACT_LEVELS.map((value) => <button key={value} type="button" role="radio" aria-checked={level === value} disabled={disabled} className={`inline-flex items-center gap-1.5 rounded-control border px-3 py-1.5 text-sm ${level === value ? `border-current bg-nexus-raised font-semibold ${LEVEL_TEXT[value]}` : "border-nexus-line text-star-dim hover:text-star"}`} onClick={() => setLevel(value)}><span aria-hidden="true" className={`inline-block h-2.5 w-2.5 rounded-full ${LEVEL_DOT[value]}`} />{text.level[value]}</button>)}</div><p className="mt-1 text-xs text-star-dim">{text.levelHint}</p></div>
     <BriefField id={`reg-impact-${entry.id}`} label={text.impactLabel} value={impact} limit={BRIEF_LIMITS.brief_impact} placeholder={text.impactPlaceholder} disabled={disabled} onChange={setImpact} />
     <BriefField id={`reg-action-${entry.id}`} label={text.actionLabel} value={action} limit={BRIEF_LIMITS.brief_action} placeholder={text.actionPlaceholder} disabled={disabled} onChange={setAction} />
     <div><label className="label" htmlFor={`reg-projects-${entry.id}`}>{text.related}</label>

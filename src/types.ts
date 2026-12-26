@@ -7,7 +7,9 @@ export interface Project {
   /** 狀態燈號：最近一則有標示的進度紀錄。 */
   health?: "on_track" | "at_risk" | "off_track" | null; health_at?: string | null;
   /** 主管摘要：一句結論與需要主管決定的事。 */
-  headline?: string | null; headline_at?: string | null; decision_needed?: string | null;
+  headline?: string | null; headline_at?: string | null; decision_needed?: string | null; decision_at?: string | null;
+  /** 最近一則有人寫的進度紀錄（不含系統自動寫的）。 */
+  last_note_at?: string | null;
   /** 只有 /dashboard 會帶：最近一個未完成的里程碑。 */
   next_milestone?: { title: string; due_date: string } | null;
   /** 清單類端點才有；專案內頁另有 members。 */
@@ -44,6 +46,8 @@ export interface RegEntryFile { entry_id: string; id: string; filename: string; 
 export interface RegEntry { id: string; entry_date: string; entry_type: "announcement" | "meeting"; product_line: string; category: string | null; title: string; key_points: string | null; link: string | null; file_id: string | null; files: RegEntryFile[]; created_by_name: string; created_at: string; status: "published" | "draft"; source: "manual" | "tfda_rss"; source_ref: string | null;
   /** 主管摘要；brief_confirmed=0 是 AI 草稿，只有維護者拿得到內容。 */
   brief_title?: string | null; impact_level?: "action" | "watch" | "info" | null; brief_impact?: string | null; brief_action?: string | null; brief_confirmed?: number; brief_drafted_at?: string | null;
+  /** 摘要確認之後原文又改過，等維護者重新確認。 */
+  brief_stale_at?: string | null;
   projects?: Array<{ id: string; name: string }> }
 
 export interface ProjectDetail {

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, formatDate } from "../api";
 import { useAuth } from "../auth";
@@ -15,7 +15,7 @@ import type { Project } from "../types";
 import { plainMarkdown } from "../markdown";
 import { BRIEF_TEXT } from "../brief-i18n";
 import { BriefBoard, type BriefRegulation } from "../components/BriefBoard";
-import { briefReady, readDashboardView, writeDashboardView, type DashboardView } from "../project-brief";
+import { briefReady, canPrepareBrief, readDashboardView, writeDashboardView, type DashboardView } from "../project-brief";
 
 // 圖表在頁面最下面，捲到附近才下載圖表套件（約 100 KB）。
 const DashboardCharts = lazy(() => import("../components/DashboardCharts"));
@@ -59,7 +59,10 @@ export function DashboardPage() {
   // 預設是主管摘要（只看結論），但要等結論填到一半以上才自動切過去；使用者自己選過就照他選的。
   // 完整清單保留原本的批次管理、AI 風險審視與圖表。
   const [chosenView, setChosenView] = useState<DashboardView | null>(readDashboardView);
-  const view = chosenView ?? (briefReady(ongoing) ? "brief" : "full");
+  // 自動選的結果在第一次載入時定下來，之後封存專案或換篩選都不會讓畫面自己跳到另一種。
+  const autoView = useRef<DashboardView | null>(null);
+  if (data && !autoView.current) autoView.current = briefReady(visible) ? "brief" : "full";
+  const view = chosenView ?? autoView.current ?? "full";
   const chooseView = (value: DashboardView) => { setChosenView(value); writeDashboardView(value); setSelected(new Set()); };
   const chooseGroup = (value: string) => { setSavedGroup(value); writeDashboardGroup(value); setSelected(new Set()); };
   const chooseMine = (value: boolean) => { setSavedMine(value); writeDashboardMine(value); setSelected(new Set()); };
@@ -106,16 +109,18 @@ export function DashboardPage() {
   // 只有需要處理的數字才上色：逾期是章紅、今天要做的是琥珀，其他維持墨色。
   const cards = [[t("dashboard.activeProjects"), data.kpis.active_projects, "text-star"], [t("dashboard.overdueMilestones"), data.kpis.overdue_milestones, data.kpis.overdue_milestones > 0 ? "text-danger" : "text-star"], [t("dashboard.todayTodos"), data.kpis.today_todos, data.kpis.today_todos > 0 ? "text-warn" : "text-star"], [t("dashboard.weekUpdates"), data.kpis.week_updates, "text-star"], [`${data.v6.quarter} KR`, `${data.v6.key_results.completed}/${data.v6.key_results.total}`, "text-star"]] as const;
   const brief = BRIEF_TEXT[lang];
+  const hiddenDecisions = ongoing.filter((project) => project.decision_needed).length - visible.filter((project) => project.decision_needed).length;
   const viewSwitch = <div role="group" aria-label={brief.viewLabel} className="flex gap-1 rounded-control border border-nexus-line p-1">{([["brief", brief.viewBrief], ["full", brief.viewFull]] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={view === key} className={`rounded-control px-3 py-1 text-sm ${view === key ? "bg-nexus-raised font-semibold text-star" : "text-star-dim hover:text-star"}`} onClick={() => chooseView(key)}>{label}</button>)}</div>;
   const licenseAlerts = data.v6.license_alerts.length > 0 && <section className="panel mb-6 border-danger"><h2 className="font-bold text-danger">{t("dashboard.licenseAlerts")}</h2><div className="mt-3 grid gap-3 md:grid-cols-2">{data.v6.license_alerts.map((item) => <Link className="border border-nexus-line p-3 hover:border-danger" to={`/projects/${item.project_id}`} key={item.id}><div className="flex items-start justify-between gap-3"><div><p className="font-medium">{item.name}</p><p className="text-xs text-star-dim">{item.project_name} · {item.subject}</p></div><span className="badge text-danger">{item.expires_at}</span></div></Link>)}</div></section>;
-  const headerActions = <div className="flex flex-wrap items-center gap-3">{user?.role !== "intern" && myProjects.length > 0 && <Link className="btn-secondary" to="/briefs">{brief.organize}</Link>}{viewSwitch}</div>;
+  const headerActions = <div className="flex flex-wrap items-center gap-3">{ongoing.some((project) => canPrepareBrief(project, user)) && <Link className="btn-secondary" to="/briefs">{brief.organize}</Link>}{viewSwitch}</div>;
   if (view === "brief") return <><PageHeader title={t("nav.dashboard")} description={brief.description} actions={headerActions} />
     {(mineUseful || groups.length > 1) && <div className="mb-4 flex flex-wrap items-center gap-3">
       {groups.length > 1 && <select className="!py-1.5 text-sm" aria-label={t("dashboard.groupFilter")} value={group} onChange={(event) => chooseGroup(event.target.value)}><option value="">{t("dashboard.allGroups")}</option>{groups.map((item) => <option value={item.id} key={item.id}>{item.count ? item.name : t("dashboard.groupEmpty", { name: item.name })}</option>)}</select>}
       {mineUseful && <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4" checked={mine} onChange={(event) => chooseMine(event.target.checked)} />{t("dashboard.mineOnly")}</label>}
     </div>}
+    {error && <ErrorBox message={error} />}
     {licenseAlerts}
-    <div data-tour="kpi">{visible.length ? <BriefBoard projects={visible} regulations={data.regulations ?? { total: 0, items: [] }} /> : <Empty>{t(mine ? "dashboard.noMine" : "dashboard.noProjects")}</Empty>}</div>
+    <div data-tour="kpi">{visible.length ? <BriefBoard projects={visible} hiddenDecisions={hiddenDecisions} regulations={data.regulations ?? { total: 0, items: [] }} /> : <Empty>{t(mine ? "dashboard.noMine" : "dashboard.noProjects")}</Empty>}</div>
   </>;
   return <><PageHeader title={t("nav.dashboard")} description={t("dashboard.description")} actions={headerActions} />
     {/* 收文登記簿的一列：五個數字共用一張紙，用細線分欄，不再是五個一樣的方塊。 */}
