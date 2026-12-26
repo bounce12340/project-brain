@@ -247,6 +247,14 @@ describe("法規的主管摘要", () => {
     expect((await request("ra", "POST", "/api/ai/reg-brief", { entry_id: "r3" })).body).toMatchObject({ brief_title: "醫療器材審查費調漲", brief_impact: null, brief_action: "更新 Salagen 仿單" });
   });
 
+  it("正式公告不會被標成草案；預告的保留", async () => {
+    await addReg("final", { title: "公告修正「生物相似性藥品查驗登記基準」" });
+    await addReg("draft", { title: "預告修正「藥品查驗登記審查準則」草案" });
+    aiReply = aiSays({ ...brief, brief_title: "查驗登記基準修正（草案）" });
+    expect((await request("ra", "POST", "/api/ai/reg-brief", { entry_id: "final" })).body.brief_title).toBe("查驗登記基準修正");
+    expect((await request("ra", "POST", "/api/ai/reg-brief", { entry_id: "draft" })).body.brief_title).toBe("查驗登記基準修正（草案）");
+  });
+
   it("起草期間有人自己確認了，文字和連結都以人寫的為準", async () => {
     await addReg("r1");
     aiReply = aiSays({ ...brief, brief_title: "AI 標題", project_ids: ["p_group"] });
@@ -335,6 +343,16 @@ describe("法規的主管摘要", () => {
     await env.DB.prepare("UPDATE reg_entries SET brief_attempted_at=datetime('now','-4 hours') WHERE id='bad'").run();
     await draftPendingRegBriefs(env);
     expect(prompts.length).toBeGreaterThan(0);
+  });
+});
+
+describe("migration 0042", () => {
+  it("只讓還沒確認的 AI 草稿重新起草，內容與已確認的都不動", async () => {
+    await addReg("ai", { ...{ brief_title: "舊草稿", impact_level: "watch" }, brief_drafted_at: "2026-12-26 02:30:00", brief_attempted_at: "2026-12-26 02:30:00" });
+    await addReg("ok", { brief_title: "確認過", impact_level: "action", brief_confirmed: 1, brief_drafted_at: "2026-12-26 02:30:00" });
+    await env.DB.prepare(readFileSync(new URL("../migrations/0042_redraft_reg_briefs.sql", import.meta.url), "utf8").replace(/^--.*$/gm, "")).run();
+    expect((await env.DB.prepare("SELECT id,brief_title,brief_drafted_at FROM reg_entries ORDER BY id").all()).results).toEqual([
+      { id: "ai", brief_title: "舊草稿", brief_drafted_at: null }, { id: "ok", brief_title: "確認過", brief_drafted_at: "2026-12-26 02:30:00" }]);
   });
 });
 
