@@ -104,6 +104,7 @@ const LABELS: Record<AiLang, Record<string, string>> = {
     subtask_id: "子任務", health: "狀態燈號", fields: "自訂欄位",
     regulation_id: "法規動態", entry_date: "發文日期", product_line: "產品線", entry_type: "類型", key_points: "重點", link: "來源連結",
     agent: "Agent", instruction: "給 agent 的指示", run_id: "派工",
+    headline: "給主管的一句結論", decision_needed: "需要主管決定", brief_title: "白話標題", impact_level: "分級", brief_impact: "對我們的影響", brief_action: "要做的事",
   },
   en: {
     project: "Project", task_id: "Task", milestone_id: "Milestone", todo_id: "To-do", title: "Title", content: "Content", stage: "Column", assignee: "Assignee",
@@ -114,6 +115,7 @@ const LABELS: Record<AiLang, Record<string, string>> = {
     subtask_id: "Subtask", health: "Status", fields: "Custom fields",
     regulation_id: "Regulatory update", entry_date: "Issue date", product_line: "Product line", entry_type: "Type", key_points: "Key points", link: "Source link",
     agent: "Agent", instruction: "Instruction for the agent", run_id: "Agent run",
+    headline: "One-line conclusion", decision_needed: "Decision needed", brief_title: "Plain title", impact_level: "Impact level", brief_impact: "Impact on us", brief_action: "Action",
   },
 };
 const STATUS: Record<AiLang, Record<string, string>> = {

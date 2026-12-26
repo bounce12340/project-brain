@@ -6,6 +6,10 @@ export interface Project {
   id: string; name: string; description: string; group_id: string; group_name: string; group_type: "clinical" | "bd" | "general" | "qa"; owner_id: string; owner_name: string; visibility: "all" | "group" | "private"; status: "active" | "paused" | "done" | "archived"; progress: number; progress_mode: "manual" | "auto"; goal_summary: string; product: string; site: string; start_date: string | null; target_date: string | null; auto_archive: number; archived_at: string | null; last_activity_at: string; risk_level: "low" | "medium" | "high" | null; risk_summary: string | null; risk_suggestions: string | null; risk_updated_at: string | null;
   /** 狀態燈號：最近一則有標示的進度紀錄。 */
   health?: "on_track" | "at_risk" | "off_track" | null; health_at?: string | null;
+  /** 主管摘要：一句結論與需要主管決定的事。 */
+  headline?: string | null; headline_at?: string | null; decision_needed?: string | null;
+  /** 只有 /dashboard 會帶：最近一個未完成的里程碑。 */
+  next_milestone?: { title: string; due_date: string } | null;
   /** 清單類端點才有；專案內頁另有 members。 */
   member_ids?: string[];
   /** 母專案；null 是一般（或母）專案。子專案只有一層。 */
@@ -37,7 +41,10 @@ export interface CcrRecord { id: string; project_id: string; ccr_no: string; tit
 export interface CcrEvent { id: string; ccr_id: string; event_type: string; from_status: string | null; to_status: string | null; description: string; created_by_name: string; created_at: string }
 export interface KeyResult { id: string; project_id: string; title: string; owner_id: string | null; owner_name: string | null; quarter: string; status: "未開始" | "進行中" | "完成" | "暫停"; note: string; position: number }
 export interface RegEntryFile { entry_id: string; id: string; filename: string; size: number; content_type: string; position: number }
-export interface RegEntry { id: string; entry_date: string; entry_type: "announcement" | "meeting"; product_line: string; category: string | null; title: string; key_points: string | null; link: string | null; file_id: string | null; files: RegEntryFile[]; created_by_name: string; created_at: string; status: "published" | "draft"; source: "manual" | "tfda_rss"; source_ref: string | null }
+export interface RegEntry { id: string; entry_date: string; entry_type: "announcement" | "meeting"; product_line: string; category: string | null; title: string; key_points: string | null; link: string | null; file_id: string | null; files: RegEntryFile[]; created_by_name: string; created_at: string; status: "published" | "draft"; source: "manual" | "tfda_rss"; source_ref: string | null;
+  /** 主管摘要；brief_confirmed=0 是 AI 草稿，只有維護者拿得到內容。 */
+  brief_title?: string | null; impact_level?: "action" | "watch" | "info" | null; brief_impact?: string | null; brief_action?: string | null; brief_confirmed?: number; brief_drafted_at?: string | null;
+  projects?: Array<{ id: string; name: string }> }
 
 export interface ProjectDetail {
   project: Project; permissions: { can_edit: boolean; can_manage: boolean; can_view_fees: boolean };

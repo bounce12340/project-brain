@@ -13,12 +13,16 @@ import { WhenVisible } from "../components/WhenVisible";
 import { RiskReview } from "../components/RiskReview";
 import type { Project } from "../types";
 import { plainMarkdown } from "../markdown";
+import { BRIEF_TEXT } from "../brief-i18n";
+import { BriefBoard, type BriefRegulation } from "../components/BriefBoard";
+import { briefReady, readDashboardView, writeDashboardView, type DashboardView } from "../project-brief";
 
 // 圖表在頁面最下面，捲到附近才下載圖表套件（約 100 KB）。
 const DashboardCharts = lazy(() => import("../components/DashboardCharts"));
 const chartsPlaceholder = <div className="mt-6 grid gap-6 lg:grid-cols-3">{[0, 1, 2].map((i) => <section className="panel h-[318px]" key={i} />)}</div>;
 
 interface DashboardData {
+  regulations?: { total: number; items: BriefRegulation[] };
   kpis: { active_projects: number; overdue_milestones: number; today_todos: number; week_updates: number };
   projects: Project[]; recent_updates: Array<{ id: string; project_id: string; project_name: string; author_name: string; content: string; created_at: string }>;
   charts: { group_status: Array<Record<string, string | number>>; clinical_enrollments: Array<{ record_date: string; count: number; project_name: string; target_n: number }>; bd_fees: Array<{ month: string; currency: string; total: number }> };
@@ -52,6 +56,11 @@ export function DashboardPage() {
   const [open, setOpen] = useState<Set<string>>(new Set());
   const visibleUpdates = useMemo(
     () => filterUpdatesByGroup(data?.recent_updates ?? [], visible, group), [data, visible, group]);
+  // 預設是主管摘要（只看結論），但要等結論填到一半以上才自動切過去；使用者自己選過就照他選的。
+  // 完整清單保留原本的批次管理、AI 風險審視與圖表。
+  const [chosenView, setChosenView] = useState<DashboardView | null>(readDashboardView);
+  const view = chosenView ?? (briefReady(ongoing) ? "brief" : "full");
+  const chooseView = (value: DashboardView) => { setChosenView(value); writeDashboardView(value); setSelected(new Set()); };
   const chooseGroup = (value: string) => { setSavedGroup(value); writeDashboardGroup(value); setSelected(new Set()); };
   const chooseMine = (value: boolean) => { setSavedMine(value); writeDashboardMine(value); setSelected(new Set()); };
   const toggleOpen = (id: string) => setOpen((current) => {
@@ -96,10 +105,22 @@ export function DashboardPage() {
   const pending = archivableSelection(visible, selected, user).length;
   // 只有需要處理的數字才上色：逾期是章紅、今天要做的是琥珀，其他維持墨色。
   const cards = [[t("dashboard.activeProjects"), data.kpis.active_projects, "text-star"], [t("dashboard.overdueMilestones"), data.kpis.overdue_milestones, data.kpis.overdue_milestones > 0 ? "text-danger" : "text-star"], [t("dashboard.todayTodos"), data.kpis.today_todos, data.kpis.today_todos > 0 ? "text-warn" : "text-star"], [t("dashboard.weekUpdates"), data.kpis.week_updates, "text-star"], [`${data.v6.quarter} KR`, `${data.v6.key_results.completed}/${data.v6.key_results.total}`, "text-star"]] as const;
-  return <><PageHeader title={t("nav.dashboard")} description={t("dashboard.description")} />
+  const brief = BRIEF_TEXT[lang];
+  const viewSwitch = <div role="group" aria-label={brief.viewLabel} className="flex gap-1 rounded-control border border-nexus-line p-1">{([["brief", brief.viewBrief], ["full", brief.viewFull]] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={view === key} className={`rounded-control px-3 py-1 text-sm ${view === key ? "bg-nexus-raised font-semibold text-star" : "text-star-dim hover:text-star"}`} onClick={() => chooseView(key)}>{label}</button>)}</div>;
+  const licenseAlerts = data.v6.license_alerts.length > 0 && <section className="panel mb-6 border-danger"><h2 className="font-bold text-danger">{t("dashboard.licenseAlerts")}</h2><div className="mt-3 grid gap-3 md:grid-cols-2">{data.v6.license_alerts.map((item) => <Link className="border border-nexus-line p-3 hover:border-danger" to={`/projects/${item.project_id}`} key={item.id}><div className="flex items-start justify-between gap-3"><div><p className="font-medium">{item.name}</p><p className="text-xs text-star-dim">{item.project_name} · {item.subject}</p></div><span className="badge text-danger">{item.expires_at}</span></div></Link>)}</div></section>;
+  const headerActions = <div className="flex flex-wrap items-center gap-3">{user?.role !== "intern" && myProjects.length > 0 && <Link className="btn-secondary" to="/briefs">{brief.organize}</Link>}{viewSwitch}</div>;
+  if (view === "brief") return <><PageHeader title={t("nav.dashboard")} description={brief.description} actions={headerActions} />
+    {(mineUseful || groups.length > 1) && <div className="mb-4 flex flex-wrap items-center gap-3">
+      {groups.length > 1 && <select className="!py-1.5 text-sm" aria-label={t("dashboard.groupFilter")} value={group} onChange={(event) => chooseGroup(event.target.value)}><option value="">{t("dashboard.allGroups")}</option>{groups.map((item) => <option value={item.id} key={item.id}>{item.count ? item.name : t("dashboard.groupEmpty", { name: item.name })}</option>)}</select>}
+      {mineUseful && <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4" checked={mine} onChange={(event) => chooseMine(event.target.checked)} />{t("dashboard.mineOnly")}</label>}
+    </div>}
+    {licenseAlerts}
+    <div data-tour="kpi">{visible.length ? <BriefBoard projects={visible} regulations={data.regulations ?? { total: 0, items: [] }} /> : <Empty>{t(mine ? "dashboard.noMine" : "dashboard.noProjects")}</Empty>}</div>
+  </>;
+  return <><PageHeader title={t("nav.dashboard")} description={t("dashboard.description")} actions={headerActions} />
     {/* 收文登記簿的一列：五個數字共用一張紙，用細線分欄，不再是五個一樣的方塊。 */}
     <dl data-tour="kpi" className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-sheet border border-nexus-line bg-nexus-line shadow-[0_1px_0_rgb(var(--color-nexus-line))] lg:grid-cols-5">{cards.map(([label, value, color], index) => <div className={`bg-nexus px-4 py-3 sm:px-5 sm:py-4 ${index === cards.length - 1 ? "col-span-2 lg:col-span-1" : ""}`} key={label}><dt className="text-sm text-star-dim">{label}</dt><dd className={`mt-1 font-serif text-3xl font-bold leading-tight ${color}`}>{value}</dd></div>)}</dl>
-    {data.v6.license_alerts.length > 0 && <section className="panel mb-6 border-danger"><h2 className="font-bold text-danger">{t("dashboard.licenseAlerts")}</h2><div className="mt-3 grid gap-3 md:grid-cols-2">{data.v6.license_alerts.map((item) => <Link className="border border-nexus-line p-3 hover:border-danger" to={`/projects/${item.project_id}`} key={item.id}><div className="flex items-start justify-between gap-3"><div><p className="font-medium">{item.name}</p><p className="text-xs text-star-dim">{item.project_name} · {item.subject}</p></div><span className="badge text-danger">{item.expires_at}</span></div></Link>)}</div></section>}
+    {licenseAlerts}
     {myProjects.length > 0 && <RiskReview projects={myProjects} onDone={() => void load().catch(() => undefined)} />}
     {/* items-start：左欄專案少的時候不要被右欄撐高，留下一大片空白。 */}
     <div className="grid items-start gap-6 lg:grid-cols-3"><section className="panel lg:col-span-2">

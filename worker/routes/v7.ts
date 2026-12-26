@@ -166,7 +166,8 @@ v7Routes.post("/regwatch/:id/approve", async (c) => {
   const entry = await c.env.DB.prepare("SELECT title,status FROM reg_entries WHERE id=? AND company_id=?").bind(c.req.param("id"), user.company_id).first<{ title: string; status: string }>();
   if (!entry) return c.json({ error: "找不到法規動態" }, 404);
   if (entry.status !== "draft") return c.json({ error: "此法規動態不是待審草稿" }, 422);
-  await c.env.DB.prepare("UPDATE reg_entries SET status='published',updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND status='draft'").bind(c.req.param("id"), user.company_id).run();
+  // 單筆核准時摘要就顯示在按鈕旁邊，核准等於一併確認；批次核准沒有逐則看過，摘要維持待確認。
+  await c.env.DB.prepare("UPDATE reg_entries SET status='published',brief_confirmed=CASE WHEN brief_title IS NOT NULL AND impact_level IS NOT NULL THEN 1 ELSE brief_confirmed END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=? AND status='draft'").bind(c.req.param("id"), user.company_id).run();
   await writeAudit(c.env.DB, user, "approve", "reg_entry", c.req.param("id"), `核准 TFDA 草稿「${entry.title}」`);
   return c.json({ ok: true });
 });

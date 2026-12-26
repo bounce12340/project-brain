@@ -12,6 +12,8 @@ import { accessFrom, projectRows } from "./projects";
 import { createId } from "../services/db";
 import { aiLanguageInstruction, draftFallback, normalizeAiLang, scheduleReason, taskFallback, type AiLang } from "../services/ai-language";
 import { analyzeProjectRisk } from "../services/project-risk";
+import { draftProjectBrief, draftRegBrief } from "../services/briefs";
+import { canManageRegwatch } from "../services/regwatch";
 import { buildProgressLinksPrompt, progressLinksFallback, sanitizeProgressLinks, type ProgressLinkEvent, type ProgressLinkTask } from "../services/progress-links";
 import { MAX_CONTEXT_PROJECTS, MAX_HISTORY_TURNS, buildAssistantPrompt, buildPlanPrompt, type AssistantProjectSummary } from "../services/assistant";
 import { sanitizePlan } from "../../src/ai-plan";
@@ -226,6 +228,40 @@ aiRoutes.post("/project-risk", async (c) => {
   if (!outcome) return c.json({ error: "找不到專案" }, 404);
   const { saved: _saved, ...result } = outcome;
   return c.json(result);
+});
+
+/** 起草專案的主管摘要。只回傳草稿，使用者確認後才經 PUT /projects/:id/brief 寫入。 */
+aiRoutes.post("/project-brief", async (c) => {
+  const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
+  const projectId = requiredString(body, "project_id");
+  if (!projectId) return c.json({ error: "請提供專案" }, 422);
+  const user = c.get("user");
+  const access = await getProjectAccess(c.env.DB, projectId, user);
+  if (!access || !canViewProject(user, access)) return c.json({ error: "找不到專案" }, 404);
+  if (!canEditProgress(user, access)) return c.json({ error: "沒有編輯權限" }, 403);
+  try {
+    const draft = await draftProjectBrief(c.env, projectId, normalizeAiLang(body.lang));
+    return draft ? c.json(draft) : c.json({ error: "找不到專案" }, 404);
+  } catch (error) {
+    console.error(JSON.stringify({ message: "專案摘要起草失敗", project_id: projectId, error: error instanceof Error ? error.message : String(error) }));
+    return c.json({ error: "AI 暫時無法起草，請自行填寫或稍後再試" }, 503);
+  }
+});
+
+/** 重新起草一則法規的主管摘要（存成待確認；已確認的不會被覆蓋，只回傳草稿）。 */
+aiRoutes.post("/reg-brief", async (c) => {
+  const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
+  const entryId = requiredString(body, "entry_id");
+  if (!entryId) return c.json({ error: "請提供法規動態" }, 422);
+  const user = c.get("user");
+  if (!canManageRegwatch(user)) return c.json({ error: "僅 RA/PV 組成員與管理員可維護法規動態" }, 403);
+  try {
+    const draft = await draftRegBrief(c.env, entryId, user.company_id);
+    return draft ? c.json(draft) : c.json({ error: "找不到法規動態" }, 404);
+  } catch (error) {
+    console.error(JSON.stringify({ message: "法規摘要起草失敗", entry_id: entryId, error: error instanceof Error ? error.message : String(error) }));
+    return c.json({ error: "AI 暫時無法起草，請自行填寫或稍後再試" }, 503);
+  }
 });
 
 function validateSuggestions(

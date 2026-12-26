@@ -8,6 +8,7 @@ import { currentTaipeiQuarter, taipeiDate } from "../services/time";
 import { recomputeAutoProgress } from "../services/auto-progress";
 import { runAutomationRules } from "../services/automation";
 import { projectInCompany } from "../services/workspace-scope";
+import { regKeySince } from "../services/briefs";
 
 export const generalRoutes = new Hono<AppContext>();
 
@@ -35,7 +36,7 @@ generalRoutes.get("/dashboard", async (c) => {
   const qaIds = ids.length && (user.role === "admin" || user.group_id === "grp_qa" || user.group_type === "qa")
     ? visible.filter((row) => row.group_type === "qa").map((row) => row.id) : [];
   const inList = placeholders(ids.length);
-  const [overdueResult, updateResult, enrollmentResult, feeResult, krCounts, licenseResult, todoCount, weekUpdates] = await Promise.all([
+  const [overdueResult, updateResult, enrollmentResult, feeResult, krCounts, licenseResult, todoCount, weekUpdates, nextMilestones, regActions] = await Promise.all([
     ids.length ? c.env.DB.prepare(`SELECT COUNT(*) AS value FROM milestones WHERE kind='milestone' AND done=0 AND COALESCE(end_date, due_date) < ? AND project_id IN (${inList})`).bind(today, ...ids).first<number>("value") : null,
     ids.length ? c.env.DB.prepare(`SELECT pu.*,p.name AS project_name,u.name AS author_name FROM progress_updates pu JOIN projects p ON p.id=pu.project_id JOIN users u ON u.id=pu.author_id WHERE pu.project_id IN (${inList}) ORDER BY pu.created_at DESC LIMIT 12`).bind(...ids).all<Record<string, unknown>>() : null,
     ids.length ? c.env.DB.prepare(`SELECT ce.record_date,ce.count,ce.project_id,p.name AS project_name,cs.target_n FROM clinical_enrollments ce JOIN projects p ON p.id=ce.project_id JOIN clinical_settings cs ON cs.project_id=p.id WHERE ce.project_id IN (${inList}) ORDER BY ce.record_date`).bind(...ids).all<Record<string, unknown>>() : null,
@@ -44,7 +45,11 @@ generalRoutes.get("/dashboard", async (c) => {
     qaIds.length ? c.env.DB.prepare(`SELECT l.id,l.name,l.subject,l.expires_at,l.status,p.id AS project_id,p.name AS project_name FROM licenses l JOIN projects p ON p.id=l.project_id WHERE l.status!='已停用' AND l.expires_at<=? AND l.project_id IN (${placeholders(qaIds.length)}) ORDER BY l.expires_at`).bind(addDaysForDashboard(today, 90), ...qaIds).all<Record<string, unknown>>() : null,
     c.env.DB.prepare("SELECT COUNT(*) AS value FROM todos WHERE user_id=? AND done=0 AND due_date=?").bind(user.id, today).first<number>("value"),
     ids.length ? c.env.DB.prepare(`SELECT COUNT(*) AS value FROM progress_updates WHERE created_at>=? AND project_id IN (${inList})`).bind(weekAgo, ...ids).first<number>("value") : 0,
+    // 每個專案最近的一個未完成里程碑，主管摘要的「下一關鍵」用。
+    ids.length ? c.env.DB.prepare(`SELECT project_id,title,due_date FROM (SELECT project_id,title,COALESCE(end_date, due_date) AS due_date,ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY COALESCE(end_date, due_date), position) AS rn FROM milestones WHERE kind='milestone' AND done=0 AND COALESCE(end_date, due_date) IS NOT NULL AND project_id IN (${inList})) WHERE rn=1`).bind(...ids).all<{ project_id: string; title: string; due_date: string }>() : null,
+    c.env.DB.prepare("SELECT id,brief_title,brief_impact,brief_action,entry_date FROM reg_entries WHERE company_id=? AND status='published' AND brief_confirmed=1 AND impact_level='action' AND entry_date>=? ORDER BY entry_date DESC, created_at DESC LIMIT 20").bind(user.company_id, regKeySince(today)).all<Record<string, unknown>>(),
   ]);
+  const nextByProject = new Map((nextMilestones?.results ?? []).map((row) => [row.project_id, { title: row.title, due_date: row.due_date }]));
   overdue = overdueResult ?? 0;
   updates = updateResult?.results ?? [];
   enrollments = enrollmentResult?.results ?? [];
@@ -60,7 +65,9 @@ generalRoutes.get("/dashboard", async (c) => {
   return c.json({
     kpis: { active_projects: visible.filter((row) => row.status === "active").length, overdue_milestones: overdue, today_todos: todoCount ?? 0, week_updates: weekUpdates ?? 0 },
     // member_ids 給「只看我負責的」用。專案清單端點本來就回這個欄位，不是新的暴露。
-    projects: visible.map(({ member_ids_csv, ...row }) => ({ ...row, member_ids: member_ids_csv?.split(",").filter(Boolean) ?? [] })), recent_updates: updates,
+    projects: visible.map(({ member_ids_csv, ...row }) => ({ ...row, member_ids: member_ids_csv?.split(",").filter(Boolean) ?? [], next_milestone: nextByProject.get(row.id) ?? null })), recent_updates: updates,
+    // 需行動的法規：儀表板只放前 3 則，總數讓畫面知道還有幾則。
+    regulations: { total: regActions.results.length, items: regActions.results.slice(0, 3) },
     charts: { group_status: [...groupStatus.values()], clinical_enrollments: enrollments, bd_fees: fees },
     v6: { quarter, key_results: keyResults, license_alerts: licenseAlerts },
   });

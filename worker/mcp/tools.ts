@@ -10,6 +10,7 @@ import { ToolError, type JsonSchema, type McpTool } from "./protocol";
 import { extendedTools } from "./extended-tools";
 import { stageColorFor } from "../services/stage-colors";
 import { HEALTH_LABEL, HEALTH_VALUES, type Health } from "../services/project-health";
+import { BRIEF_LIMITS } from "../../src/brief-limits";
 
 /**
  * 艾爾水晶提供給 AI 的工具。讀取類只查看；寫入類需要 mcp:write，每一筆都寫稽核紀錄，
@@ -33,6 +34,7 @@ interface ProjectListRow extends ProjectSummary {
   last_activity_at: string; goal_summary: string; member_ids: string[]; parent_id?: string | null;
   health?: Health | null; health_at?: string | null;
   risk_level?: RiskLevel | null; risk_summary?: string | null; risk_suggestions?: string | null; risk_updated_at?: string | null;
+  headline?: string | null; headline_at?: string | null; decision_needed?: string | null;
 }
 interface Stage { id: string; name: string; position: number }
 interface TaskRow { id: string; stage_id: string; title: string; description: string; done: number; start_date: string | null; due_date: string | null; assignee_name: string | null; fields?: Record<string, string> }
@@ -272,6 +274,8 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
         status: STATUS_LABEL[project.status] ?? project.status,
         ...(project.health ? { health: HEALTH_LABEL[project.health], health_since: project.health_at?.slice(0, 10) } : {}),
         ...(project.risk_level ? { ai_risk: { level: RISK_LABEL[project.risk_level], summary: project.risk_summary ?? "", suggestions: riskSuggestions(project.risk_suggestions), analyzed_at: project.risk_updated_at?.slice(0, 10) ?? null } } : {}),
+        ...(project.headline ? { headline: project.headline, headline_at: project.headline_at?.slice(0, 10) } : {}),
+        ...(project.decision_needed ? { decision_needed: project.decision_needed } : {}),
         progress: project.progress, progress_mode: project.progress_mode === "auto" ? (detail.children?.length ? "自動（依任務與里程碑，含子專案）" : "自動（依任務與里程碑）") : "手動",
         start_date: project.start_date, target_date: project.target_date, product: project.product || undefined, site: project.site || undefined,
         background: project.description || null, objective: project.goal_summary || null,
@@ -340,16 +344,18 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
     name: "add_progress_update",
     additive: true,
     title: "新增進度紀錄",
-    description: "Post a progress update (進度紀錄) to a project, written as the user. Use it for narrative updates: what happened, decisions, blockers, next steps. Markdown bullets are fine. Optionally set the project's status light (health): on_track 順利, at_risk 有風險, off_track 落後; the project shows the latest one. When health is omitted the light stays as it is.",
+    description: "Post a progress update (進度紀錄) to a project, written as the user. Use it for narrative updates: what happened, decisions, blockers, next steps. Markdown bullets are fine. Optionally set the project's status light (health): on_track 順利, at_risk 有風險, off_track 落後; the project shows the latest one. When health is omitted the light stays as it is. headline updates the one-line conclusion senior managers see on the dashboard: where the project stands and what it means, in plain words, without document numbers or correspondence. decision_needed is for a decision that management still has to make; an empty string clears it.",
     write: true,
     inputSchema: { type: "object", additionalProperties: false, required: ["project", "content"], properties: {
       project: projectRef,
       content: { type: "string", minLength: 1, maxLength: 5_000, description: "進度內容" },
       health: { type: "string", enum: [...HEALTH_VALUES], description: "狀態燈號：on_track＝順利、at_risk＝有風險、off_track＝落後；省略＝不標示" },
+      headline: { type: "string", maxLength: BRIEF_LIMITS.headline, description: "給主管看的一句結論，例如「展延時程仍來得及，但原廠文件會延後」；省略＝不動" },
+      decision_needed: { type: "string", maxLength: BRIEF_LIMITS.decision_needed, description: "需要主管決定的事；空字串＝清除，省略＝不動" },
     } },
     async run(args, ctx) {
       const project = await resolveProject(ctx, args.project);
-      const { id } = await ctx.api.send<{ id: string }>("POST", `/api/projects/${project.id}/progress-updates`, { content: text(args.content), ...(args.health ? { health: args.health } : {}) });
+      const { id } = await ctx.api.send<{ id: string }>("POST", `/api/projects/${project.id}/progress-updates`, { content: text(args.content), ...(args.health ? { health: args.health } : {}), ...(args.headline !== undefined ? { headline: args.headline } : {}), ...(args.decision_needed !== undefined ? { decision_needed: args.decision_needed } : {}) });
       await audit(ctx, "add_progress_update", "progress_update", id, `新增進度紀錄到「${project.name}」`);
       return { ok: true, id, project: project.name };
     },
