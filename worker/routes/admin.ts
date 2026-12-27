@@ -53,7 +53,7 @@ const homeCompanyOnly = (companyId: string) => companyId === HOME_COMPANY_ID;
 
 adminRoutes.get("/users", async (c) => {
   const [result, activeAdminCount] = await Promise.all([
-    c.env.DB.prepare("SELECT u.id,u.email,u.name,u.role,u.group_id,u.must_change_password,u.email_notifications,u.is_active,u.is_demo,u.approval_status,u.created_at,g.name AS group_name FROM users u JOIN groups g ON g.id=u.group_id WHERE g.company_id=? ORDER BY CASE u.approval_status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END,u.is_active DESC,u.name").bind(c.get("user").company_id).all(),
+    c.env.DB.prepare("SELECT u.id,u.email,u.name,u.role,u.group_id,u.must_change_password,u.email_notifications,u.weekly_brief,u.is_active,u.is_demo,u.approval_status,u.created_at,g.name AS group_name FROM users u JOIN groups g ON g.id=u.group_id WHERE g.company_id=? ORDER BY CASE u.approval_status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END,u.is_active DESC,u.name").bind(c.get("user").company_id).all(),
     countActiveAdmins(c.env.DB, c.get("user").company_id),
   ]);
   return c.json({ users: result.results, active_admin_count: activeAdminCount ?? 0 });
@@ -240,6 +240,7 @@ adminRoutes.patch("/users/:id", async (c) => {
     throw error;
   }
   if (removesAdmin && result.meta.changes === 0) return c.json({ error: LAST_ADMIN_ERROR }, 422);
+  if ("weekly_brief" in body) await c.env.DB.prepare("UPDATE users SET weekly_brief=? WHERE id=?").bind(body.weekly_brief ? 1 : 0, c.req.param("id")).run();
   // 停用或換 Email 後，舊 session 與 AI 連接器授權不能繼續有效。
   const nextEmail = optionalString(body, "email")?.toLowerCase() ?? current.email;
   if ((current.is_active === 1 && nextIsActive === 0) || nextEmail !== current.email) await revokeUserAccess(c.env, c.req.param("id"));

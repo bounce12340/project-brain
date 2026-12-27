@@ -23,14 +23,21 @@ export async function emailToken(db: D1Database, userId: string): Promise<string
   return token;
 }
 
-export function unsubscribeUrl(env: Env, token: string): string {
-  return `${new URL(env.APP_BASE_URL).origin}/email/unsubscribe?token=${encodeURIComponent(token)}`;
+/** 可以分開取消的信：一般通知信，與每週專案摘要。 */
+export type MailList = "notifications" | "weekly";
+const LIST_LABEL: Record<MailList, string> = { notifications: "通知信", weekly: "每週專案摘要" };
+
+export function unsubscribeUrl(env: Env, token: string, list: MailList = "notifications"): string {
+  return `${new URL(env.APP_BASE_URL).origin}/email/unsubscribe?token=${encodeURIComponent(token)}${list === "weekly" ? "&list=weekly" : ""}`;
 }
 
-export async function sendNotificationMail(env: Env, recipient: NotificationRecipient, subject: string, body: string): Promise<MailResult> {
-  const url = unsubscribeUrl(env, await emailToken(env.DB, recipient.id));
-  const text = `${body}\n\n——\n${NOTIFICATION_FOOTER}${url}\n之後可以在「個人設定」重新開啟。重設密碼、帳號核准等帳號相關的信不受影響。`;
+export async function sendNotificationMail(env: Env, recipient: NotificationRecipient, subject: string, body: string, options: { list?: MailList; html?: string } = {}): Promise<MailResult> {
+  const list = options.list ?? "notifications";
+  const url = unsubscribeUrl(env, await emailToken(env.DB, recipient.id), list);
+  const footer = list === "weekly" ? "不想再收到每週專案摘要？點這個連結關閉：" : NOTIFICATION_FOOTER;
+  const text = `${body}\n\n——\n${footer}${url}\n之後可以在「個人設定」重新開啟。重設密碼、帳號核准等帳號相關的信不受影響。`;
   return sendMail(env, recipient.email, subject, text, {
+    ...(options.html ? { html: `${options.html}<p style="max-width:640px;margin:0 auto;padding:0 16px 16px;color:#5b6577;font:13px/1.7 system-ui,sans-serif"><a href="${url.replace(/&/g, "&amp;")}" style="color:#5b6577">關閉${LIST_LABEL[list]}</a>。之後可以在「個人設定」重新開啟。</p>` } : {}),
     headers: { "List-Unsubscribe": `<${url}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
   });
 }

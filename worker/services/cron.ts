@@ -67,7 +67,7 @@ async function runCompanyReminders(env: Env, companyId: string): Promise<Company
   const stalledCases = await env.DB.prepare(`SELECT bc.case_name,p.id AS project_id,p.name AS project_name,p.owner_id,p.group_id,MAX(e.event_date) AS last_event FROM bd_cases bc JOIN projects p ON p.id=bc.project_id LEFT JOIN bd_case_events e ON e.case_id=bc.id WHERE bc.current_status='補件中' AND ${PROJECT_IN_COMPANY} GROUP BY bc.id HAVING last_event IS NULL OR last_event<?`).bind(companyId, staleCaseDate).all<ReminderSource & { case_name: string }>();
   for (const row of stalledCases.results) await addFor(row, "BD 補件案件停滯", `${row.project_name}／${row.case_name} 已超過 14 天無歷程更新。`, true);
 
-  const stalledProjects = await env.DB.prepare(`SELECT p.id AS project_id,p.name AS project_name,p.owner_id,p.group_id FROM projects p WHERE ${OPEN_PROJECT} AND p.status='active' AND p.last_activity_at<? AND ${PROJECT_IN_COMPANY}`).bind(staleProjectAt, companyId).all<ReminderSource>();
+  const stalledProjects = await env.DB.prepare(`SELECT p.id AS project_id,p.name AS project_name,p.owner_id,p.group_id FROM projects p WHERE ${OPEN_PROJECT} AND p.status='active' AND p.routine=0 AND NOT EXISTS (SELECT 1 FROM projects parent WHERE parent.id=p.parent_id AND parent.routine=1) AND p.last_activity_at<? AND ${PROJECT_IN_COMPANY}`).bind(staleProjectAt, companyId).all<ReminderSource>();
   for (const row of stalledProjects.results) await addFor(row, "專案停滯", `${row.project_name} 已超過 21 天無更新。`, true);
 
   const licenses = await env.DB.prepare(`SELECT l.id,l.name,l.expires_at,l.last_notified_stage,p.id AS project_id,p.name AS project_name,p.owner_id,p.group_id

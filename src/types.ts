@@ -10,6 +10,12 @@ export interface Project {
   headline?: string | null; headline_at?: string | null; decision_needed?: string | null; decision_at?: string | null;
   /** 最近一則有人寫的進度紀錄（不含系統自動寫的）。 */
   last_note_at?: string | null;
+  /** 例行作業：沒有終點，主管版面平常收起來。 */
+  routine?: number;
+  /** 查登、展延類案子目前的階段。 */
+  phase?: "preparing" | "submitted" | "reviewing" | "supplement" | "approved" | null; phase_at?: string | null;
+  /** 自動進度有沒有東西可以算；0 代表還沒拆任務，百分比沒有意義。 */
+  has_work?: number;
   /** 只有 /dashboard 會帶：最近一個未完成的里程碑。 */
   next_milestone?: { title: string; due_date: string } | null;
   /** 清單類端點才有；專案內頁另有 members。 */

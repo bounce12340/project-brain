@@ -196,6 +196,8 @@ nav[data-tour="nav"] > div:first-child {
 }
 .nav-tab { @apply relative -mb-px inline-flex items-center gap-1 self-end rounded-t-control border border-b-0 border-transparent px-3 pb-2 pt-1.5 text-sm font-medium text-star-dim; }
 .nav-tab:hover { @apply text-star; }
+.nav-dense { gap: 0 !important; }
+.nav-dense .nav-tab { padding-left: 4px !important; padding-right: 4px !important; }
 .nav-tab.is-active { @apply border-gold bg-void font-semibold text-star; }
 
 @media (max-width: 1023px) {
@@ -208,8 +210,15 @@ nav[data-tour="nav"] > div:first-child {
   }
 }
 
+.print-only { display: none; }
 @media print {
-  nav, .no-print, button { display: none !important; }
+  nav, .no-print, button:not(.print-keep) { display: none !important; }
+  .print-only { display: block !important; }
+  .panel a { text-decoration: none; }
+  /* 主管摘要的長區塊可以跨頁，只有每一案不拆開；燈號與階段的圓點要印出底色。 */
+  .panel.print-flow { break-inside: auto; }
+  .print-flow li, .print-flow button { break-inside: avoid; }
+  .print-flow span { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   body, main { background: white !important; color: black !important; }
   .panel { background: white !important; border: 1px solid #d1d5db !important; box-shadow: none; clip-path: none; color: black !important; break-inside: avoid; }
   .panel *, .recharts-cartesian-axis-tick text, .recharts-legend-item-text { color: black !important; }

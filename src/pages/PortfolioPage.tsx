@@ -1,3 +1,4 @@
+import { progressKnown } from "../project-brief";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
@@ -81,7 +82,7 @@ export function PortfolioPage() {
           <td className="py-3 pr-3"><Link className="font-semibold hover:text-psi" to={`/projects/${row.id}`}>{row.visibility === "private" && "🔒 "}{row.name}</Link><span className="mt-0.5 block text-xs text-star-dim">{row.group_name}{row.product ? ` · ${row.product}` : ""}</span></td>
           <td className="pr-3">{row.health ? <HealthBadge health={row.health} at={row.health_at} /> : <span className="text-xs text-star-dim">{t("portfolio.noHealth")}</span>}</td>
           <td className="pr-3"><StatusStamp status={row.status} /></td>
-          <td className="pr-3"><ProgressBar value={row.progress} /></td>
+          <td className="pr-3"><ProgressBar value={row.progress} known={progressKnown(row)} /></td>
           <td className={`pr-3 font-mono text-xs ${row.target_date && row.target_date < today && (row.status === "active" || row.status === "paused") ? "font-semibold text-danger" : "text-star-dim"}`}>{row.target_date ?? "—"}</td>
           <td className="pr-3">{row.owner_name}</td>
           <td className="pr-3 text-xs"><span>{row.task_done}/{row.task_total}</span>{row.task_overdue > 0 && <span className="ml-2 font-semibold text-danger">{t("portfolio.overdueCount", { count: row.task_overdue })}</span>}</td>

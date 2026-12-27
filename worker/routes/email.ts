@@ -13,7 +13,14 @@ import { escapeHtml, messagePage, page } from "../mcp/consent-page";
 export const emailRoutes = new Hono<AppContext>();
 
 type Ctx = Context<AppContext>;
-interface Subscriber { id: string; email: string; email_notifications: number }
+interface Subscriber { id: string; email: string; subscribed: number }
+
+/** 每種信分開取消：連結帶 list=weekly 的只關每週專案摘要，其他照舊關通知信。 */
+const LISTS = {
+  notifications: { column: "email_notifications", name: "通知信", detail: "每日提醒與其他通知信都會停止，系統裡的「通知」照常顯示。" },
+  weekly: { column: "weekly_brief", name: "每週專案摘要", detail: "每週一的專案摘要會停止寄送，其他通知信不受影響。" },
+} as const;
+const listOf = (c: Ctx) => LISTS[c.req.query("list") === "weekly" ? "weekly" : "notifications"];
 
 const html = (body: string, status = 200) => new Response(body, {
   status,
@@ -31,29 +38,31 @@ export function maskEmail(email: string): string {
 async function subscriber(c: Ctx): Promise<Subscriber | null> {
   const token = c.req.query("token") ?? "";
   if (!token || token.length > 100) return null;
-  return c.env.DB.prepare("SELECT id,email,email_notifications FROM users WHERE email_token=? AND is_active=1").bind(token).first<Subscriber>();
+  return c.env.DB.prepare(`SELECT id,email,${listOf(c).column} AS subscribed FROM users WHERE email_token=? AND is_active=1`).bind(token).first<Subscriber>();
 }
 
 emailRoutes.get("/unsubscribe", async (c) => {
   const user = await subscriber(c);
   if (!user) return invalid();
-  if (user.email_notifications !== 1) return html(messagePage("通知信已經關閉", "艾爾水晶不會再寄通知信給你。要重新開啟，請到「個人設定」。", { href: "/profile", label: "前往個人設定" }));
-  return html(page("關閉通知信", `
-<h1>要關閉艾爾水晶的通知信嗎？</h1>
-<p>寄給 <strong>${escapeHtml(maskEmail(user.email))}</strong> 的每日提醒與其他通知信都會停止，系統裡的「通知」照常顯示。</p>
+  const list = listOf(c);
+  if (user.subscribed !== 1) return html(messagePage(`${list.name}已經關閉`, `艾爾水晶不會再寄${list.name}給你。要重新開啟，請到「個人設定」。`, { href: "/profile", label: "前往個人設定" }));
+  return html(page(`關閉${list.name}`, `
+<h1>要關閉艾爾水晶的${list.name}嗎？</h1>
+<p>寄給 <strong>${escapeHtml(maskEmail(user.email))}</strong> 的${list.detail}</p>
 <p class="dim">重設密碼、帳號核准等帳號相關的信仍會寄出。之後可以在「個人設定」重新開啟。</p>
-<form method="post"><div class="actions"><button class="allow">關閉通知信</button></div></form>`));
+<form method="post"><div class="actions"><button class="allow">關閉${list.name}</button></div></form>`));
 });
 
 emailRoutes.post("/unsubscribe", async (c) => {
   const user = await subscriber(c);
   if (!user) return invalid();
-  if (user.email_notifications === 1) {
+  const list = listOf(c);
+  if (user.subscribed === 1) {
     await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE users SET email_notifications=0,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(user.id),
+      c.env.DB.prepare(`UPDATE users SET ${list.column}=0,updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(user.id),
       c.env.DB.prepare("INSERT INTO audit_log (id,user_id,action,entity_type,entity_id,summary) VALUES (?,?,?,?,?,?)")
-        .bind(createId("audit"), user.id, "email_unsubscribe", "user", user.id, "從通知信的連結關閉通知信"),
+        .bind(createId("audit"), user.id, "email_unsubscribe", "user", user.id, `從${list.name}的連結關閉${list.name}`),
     ]);
   }
-  return html(messagePage("已關閉通知信", "艾爾水晶不會再寄通知信給你。要重新開啟，請到「個人設定」。", { href: "/profile", label: "前往個人設定" }));
+  return html(messagePage(`已關閉${list.name}`, `艾爾水晶不會再寄${list.name}給你。要重新開啟，請到「個人設定」。`, { href: "/profile", label: "前往個人設定" }));
 });

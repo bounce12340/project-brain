@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { translateBackendError } from "../i18n/errors";
-import { useT } from "../i18n/LangContext";
+import { BRIEF_TEXT } from "../brief-i18n";
+import { useLang, useT } from "../i18n/LangContext";
 import { markdownBlocks } from "../markdown";
 import { HEALTH_LEVELS, HEALTH_STALE_DAYS, healthState, type Health } from "../project-health";
 
@@ -8,7 +9,10 @@ export function PageHeader({ title, description, actions }: { title: ReactNode; 
   return <div className="mb-6 flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-bold text-gold-bright">{title}</h1>{description && <p className="mt-1 text-sm text-star-dim">{description}</p>}</div>{actions}</div>;
 }
 
-export function ProgressBar({ value }: { value: number }) {
+/** known=false：自動進度但還沒拆任務，0% 會被看成「沒做」，改寫成文字。 */
+export function ProgressBar({ value, known = true }: { value: number; known?: boolean }) {
+  const { lang } = useLang();
+  if (!known) return <span className="block text-sm text-star-dim">{BRIEF_TEXT[lang].noTasks}</span>;
   return <div className="flex items-center gap-3"><div className="energy-track"><div className={`energy-fill ${value >= 100 ? "is-complete" : ""}`} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></div><span className="w-10 text-right text-sm font-semibold text-star">{value}%</span></div>;
 }
 
