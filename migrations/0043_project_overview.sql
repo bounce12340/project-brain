@@ -9,6 +9,11 @@ ALTER TABLE projects ADD COLUMN phase_at TEXT;
 ALTER TABLE projects ADD COLUMN headline_changed_at TEXT;
 UPDATE projects SET headline_changed_at=headline_at WHERE headline IS NOT NULL;
 
+-- 標成「已完成」的時間（封存的時間是既有的 archived_at），「近 7 天的變化」用。
+ALTER TABLE projects ADD COLUMN completed_at TEXT;
+-- 清單要判斷專案有沒有待辦，沒有索引的話每個專案都要掃整張表。
+CREATE INDEX idx_todos_project ON todos(project_id) WHERE project_id IS NOT NULL;
+
 -- 每週一寄的一頁專案摘要，預設不寄；和一般通知信分開訂閱與取消。
 ALTER TABLE users ADD COLUMN weekly_brief INTEGER NOT NULL DEFAULT 0 CHECK (weekly_brief IN (0,1));
 -- 最近一次寄出的台北日期，排程重跑時不會重複寄。

@@ -446,8 +446,11 @@ export async function runImport(db: D1Database, actor: AuthUser, payload: unknow
         const position = milestonePosition;
         milestonePosition += 1;
         const done = kind === "event" ? 1 : (milestone.done === true || milestone.done === 1 ? 1 : 0);
+        // 匯入的已完成里程碑多半是過去的事：用它自己的日期，不要全部變成今天完成；日期不明就留空。
+        const planned = endDate ?? dueDate;
+        const doneAt = kind === "event" ? new Date().toISOString() : planned && planned <= taipeiDate() ? planned : null;
         await run(db.prepare("INSERT INTO milestones (id,project_id,title,due_date,end_date,done,done_at,position,kind) VALUES (?,?,?,?,?,?,?,?,?)")
-          .bind(createId(kind === "event" ? "evt" : "ms"), projectId, title, dueDate, endDate, done, done ? new Date().toISOString() : null, position, kind));
+          .bind(createId(kind === "event" ? "evt" : "ms"), projectId, title, dueDate, endDate, done, done ? doneAt : null, position, kind));
         stats[field].created += 1;
       }
     }

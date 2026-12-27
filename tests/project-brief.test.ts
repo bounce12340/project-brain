@@ -74,15 +74,21 @@ describe("儀表板主管版面的分區", () => {
     expect(ids(sections.attention)).toEqual(["今天到期", "剩五天", "展延"]);
     expect(ids(sections.ongoing)).toEqual(["里程碑快到但有在動", "剩三十一天"]);
     expect([ids(sections.quiet), ids(sections.paused), ids(sections.done)]).toEqual([["還很久"], ["暫停"], ["做完"]]);
+    expect(sections.attention.map((entry) => entry.idle)).toEqual([false, true, true]);
+    // 「很久沒更新」看整個母子專案：子專案昨天才更新過，就不是沒人管
+    const family = buildBriefBoard([project("母", { last_activity_at: "2026-11-20 00:00:00", next_milestone: { title: "送件", due_date: "2027-03-15" } }), project("子", { parent_id: "母", last_activity_at: "2026-12-25 00:00:00" })], NOW).sections;
+    expect([ids(family.attention), ids(family.ongoing)]).toEqual([[], ["母"]]);
   });
 
   it("例行作業平常收起來（不管多久沒更新），有風險或日期到了才移到需要注意；子專案跟著母專案", () => {
     const { sections } = buildBriefBoard([
       project("一般事務", { routine: 1, last_activity_at: "2026-09-29 00:00:00" }), project("GMP", { routine: 1 }), project("GMP子", { parent_id: "GMP" }),
       project("財務", { routine: 1, next_milestone: { title: "季報", due_date: "2026-06-15" } }), project("停", { routine: 1, status: "paused" }),
+      // 例行作業本來就很少更新：下一季的關卡不會把它一直留在需要注意，剩一週內才出現
+      project("季報", { routine: 1, last_activity_at: "2026-11-01 00:00:00", next_milestone: { title: "Q1", due_date: "2027-03-15" } }), project("這週", { routine: 1, next_milestone: { title: "月報", due_date: "2026-12-31" } }),
     ], NOW);
-    expect(ids(sections.routine).sort()).toEqual(["GMP", "一般事務"]);
-    expect([ids(sections.attention), ids(sections.paused), ids(sections.quiet)]).toEqual([["財務"], ["停"], []]);
+    expect(ids(sections.routine).sort()).toEqual(["GMP", "一般事務", "季報"]);
+    expect([ids(sections.attention), ids(sections.paused), ids(sections.quiet)]).toEqual([["財務", "這週"], ["停"], []]);
   });
 
   it("做完的子專案留著的舊燈號不會讓母專案一直在需要注意", () => {
@@ -113,9 +119,12 @@ describe("換個角度看專案", () => {
   it("依產品分組：寫法只差大小寫與空白的算同一個；例行、暫停、完成的不列；沒填產品的放最後", () => {
     const item = (id: string, product: string, extra = {}) => ({ ...project(id, extra), product });
     const board = buildBriefBoard([item("查登", "Plenvu", { target_date: "2027-05-31" }), item("合約", "plenvu ", { health: "at_risk", health_at: "2026-12-20 00:00:00" }), item("展延", "Salagen", { target_date: "2027-02-28" }), item("無", ""), item("例行", "Salagen", { routine: 1 }), item("停", "Salagen", { status: "paused" })], NOW);
-    const groups = groupByProduct(board);
+    const groups = groupByProduct(board, NOW);
     expect(groups.map((group) => [group.product.toLowerCase(), ids(group.items).sort(), group.lit?.id ?? null, group.keyDate?.date ?? null])).toEqual([
       ["salagen", ["展延"], null, "2027-02-28"], ["plenvu", ["合約", "查登"], "合約", "2027-05-31"], ["", ["無"], null, null]]);
+    // 子專案的產品不同時放到自己的產品底下，紅燈才不會藏在別組；相同或沒填的留在母專案裡
+    const umbrella = groupByProduct(buildBriefBoard([item("總案", ""), item("A展延", "A", { parent_id: "總案", health: "off_track", health_at: "2026-12-20 00:00:00" }), item("雜項", "", { parent_id: "總案" }), item("A上市", "A", { health: "on_track", health_at: "2026-12-20 00:00:00" })], NOW), NOW);
+    expect(umbrella.map((group) => [group.product, ids(group.items).sort(), group.lit?.id ?? null, group.items.flatMap((entry) => entry.children.map((child) => child.id))])).toEqual([["A", ["A上市", "A展延"], "A展延", []], ["", ["總案"], null, ["雜項"]]]);
   });
 
   it("關鍵日期：從這個月起連續 12 個月，過期的另外列；暫停、完成與看不到的專案不列", () => {

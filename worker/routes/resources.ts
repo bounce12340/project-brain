@@ -208,7 +208,7 @@ resourcesRoutes.patch("/milestones/:id", async (c) => {
   const endDate = "end_date" in body ? optionalString(body, "end_date") : current.end_date;
   const dateError = milestoneDateRangeError(dueDate, endDate);
   if (dateError) return c.json({ error: dateError }, 422);
-  await c.env.DB.prepare("UPDATE milestones SET title=?,due_date=?,end_date=?,done=?,done_at=?,position=? WHERE id=?").bind(optionalString(body, "title") ?? current.title, dueDate, endDate, done, done ? (current.done && current.done_at) || new Date().toISOString() : null, "position" in body ? integer(body, "position") : current.position, id).run();
+  await c.env.DB.prepare("UPDATE milestones SET title=?,due_date=?,end_date=?,done=?,done_at=?,position=? WHERE id=?").bind(optionalString(body, "title") ?? current.title, dueDate, endDate, done, done ? (current.done ? current.done_at : new Date().toISOString()) : null, "position" in body ? integer(body, "position") : current.position, id).run();
   await touchProject(c.env.DB, projectId);
   const events: AutomationEvent[] = [];
   if (!current.done && done) events.push({ type: "milestone_done" });
@@ -278,7 +278,7 @@ resourcesRoutes.put("/projects/:id/brief", async (c) => {
   const healthLogged = health ? await setHealthWithBrief(c.env.DB, projectId, user.id, health, brief.headline ?? null) : false;
   await saveProjectBrief(c.env.DB, projectId, brief);
   if (healthLogged) await touchProject(c.env.DB, projectId);
-  await writeAudit(c.env.DB, user, "project_brief", "project", projectId, `更新主管摘要${brief.headline ? `：「${brief.headline}」` : ""}${brief.phase ? `（階段：${PHASE_LABEL.zh[brief.phase]}）` : ""}`);
+  await writeAudit(c.env.DB, user, "project_brief", "project", projectId, `更新主管摘要${brief.headline ? `：「${brief.headline}」` : ""}${brief.phase !== undefined ? `（階段：${brief.phase ? PHASE_LABEL.zh[brief.phase] : "清除"}）` : ""}`);
   return c.json({ ok: true, health_logged: healthLogged });
 });
 

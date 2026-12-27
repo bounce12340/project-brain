@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, today } from "../api";
 import { BRIEF_TEXT, fill } from "../brief-i18n";
 import { useLang } from "../i18n/LangContext";
-import { BRIEF_LAYOUTS, buildBriefBoard, childHeadline, daysUntil, DUE_SOON_DAYS, groupByProduct, headlineOutdated, isLate, missingHeadlines, nextKeyDate, progressKnown, QUIET_DAYS, readBriefLayout, shortDate, writeBriefLayout, type BriefBucket, type BriefItem, type BriefLayout, type ProjectChange } from "../project-brief";
+import { BRIEF_LAYOUTS, buildBriefBoard, childHeadline, daysUntil, DUE_SOON_DAYS, groupByProduct, headlineOutdated, isLate, missingHeadlines, nextKeyDate, progressKnown, QUIET_DAYS, QUIET_DUE_DAYS, readBriefLayout, shortDate, writeBriefLayout, type BriefBucket, type BriefItem, type BriefLayout, type ProjectChange } from "../project-brief";
 import { buildGlance, localDay } from "../project-glance";
 import type { Project, ProjectDetail } from "../types";
 import { KeyDates, PhaseSteps, RecentChanges } from "./BriefViews";
@@ -85,17 +85,20 @@ function BriefRow({ item }: { item: BriefItem<Project> }) {
   const now = today();
   const late = next && isLate(next.project, now);
   const left = next && !late && next.project.status !== "paused" && next.project.progress < 100 ? daysUntil(next.date, now) : null;
+  // 很久沒更新的（收在「超過 21 天沒更新」裡的不用再寫一次）說明為什麼出現在這裡。
+  const idle = item.idle && (item.overdue || item.dueSoon || item.light === "off_track" || item.light === "at_risk");
   // 燈號、日期、結論來自子專案時都標出是哪一個，免得和母專案的那一句對不起來。
   const from = childHeadline(item);
   return <li>
     <button type="button" className="print-keep block w-full py-3 text-left" aria-expanded={open} aria-controls={`brief-${project.id}`} onClick={() => setOpen(!open)}>
       <span className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm font-semibold text-star-dim"><span><span aria-hidden="true" className={`mr-1.5 inline-block transition-transform ${open ? "rotate-90" : ""}`}>▸</span>{project.visibility === "private" && "🔒 "}{project.name}</span>{lit && <span className="inline-flex items-baseline gap-1"><HealthBadge health={lit.health} at={lit.health_at} />{lit.id !== project.id && <span className="text-xs font-normal">（{lit.name}）</span>}</span>}{children.length > 0 && <span className="text-xs font-normal">{fill(text.children, { count: children.length })}</span>}</span>
-        {next && <span className={`text-xs ${late ? "font-semibold text-danger" : "text-star-dim"}`}>{next.project.id !== project.id && `${next.project.name}：`}{next.title ? text.next : text.target} <span className="font-semibold">{shortDate(next.date, now)}</span>{late && ` ${text.overdue}`}{left !== null && left <= DUE_SOON_DAYS && <span className="font-semibold text-warn"> {left ? fill(text.daysLeft, { days: left }) : text.dueToday}</span>}</span>}
+        {next && <span className={`text-xs ${late ? "font-semibold text-danger" : "text-star-dim"}`}>{next.project.id !== project.id && `${next.project.name}：`}{next.title ? text.next : text.target} <span className="font-semibold">{shortDate(next.date, now)}</span>{late && ` ${text.overdue}`}{left !== null && left <= (idle ? QUIET_DUE_DAYS : DUE_SOON_DAYS) && <span className="font-semibold text-warn"> {left ? fill(text.daysLeft, { days: left }) : text.dueToday}</span>}</span>}
       </span>
       {(project.headline || !from) && <span className={`mt-1 block ${project.headline ? "font-serif text-base font-bold sm:text-lg" : "text-sm text-star-dim"}`}>{project.headline ?? text.noHeadline}</span>}
       <HeadlineAge project={project} />
       <PhaseSteps phase={project.phase} />
+      {idle && <span className="mt-0.5 block text-xs text-warn">{fill(text.idleNote, { days: QUIET_DAYS })}</span>}
       {from && <span className={`mt-1 block ${project.headline ? "text-sm" : "font-serif text-base font-bold sm:text-lg"}`}>{from.name}：{from.headline}</span>}
       {from && <HeadlineAge project={from} />}
     </button>

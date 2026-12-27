@@ -736,7 +736,7 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
   tool({
     name: "update_project_settings",
     title: "修改專案設定",
-    description: "Change a project's start date, target date (目標日期), status — active (進行中), paused (暫停) or done (已完成) — team (組別), product (產品), phase (階段), or whether it is routine work (例行作業: ongoing upkeep without an end date, kept collapsed on the managers' dashboard). phase is for registration and renewal cases: preparing 準備, submitted 送件, reviewing 審查, supplement 補件, approved 核准; an empty string clears it. Pass an empty string for a date to clear it. Changing the team moves its sub-projects too; a sub-project stays in its parent's team. Only the project owner or an admin may do this, as on the website. Archiving is only available on the website.",
+    description: "Change a project's start date, target date (目標日期), status — active (進行中), paused (暫停) or done (已完成) — team (組別), product (產品), phase (階段), or whether it is routine work (例行作業: ongoing upkeep without an end date, kept collapsed on the managers' dashboard). phase is for registration and renewal cases: preparing 準備, submitted 送件, reviewing 審查, supplement 補件, approved 核准; an empty string clears it. Pass an empty string for a date to clear it. Changing the team moves its sub-projects too; a sub-project stays in its parent's team. phase can be set by anyone who can edit the project's progress; the other fields need the project owner or an admin, as on the website. A sub-project follows its parent for routine. Archiving is only available on the website.",
     write: true,
     idempotent: true,
     inputSchema: { type: "object", additionalProperties: false, required: ["project"], properties: {

@@ -139,8 +139,8 @@ function Overview({ data, metadata, siblings, reload }: { data: ProjectDetail; m
   const saveSettings = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const { target_quarter, routine, ...values } = submitData(event) as Record<string, string>;
-    // 沒勾的核取方塊不會出現在表單資料裡，要明確送出 false 才取消得掉。
-    const fields = { ...values, routine: routine === "on" };
+    // 沒勾的核取方塊不會出現在表單資料裡，要明確送出 false 才取消得掉；子專案沒有這個選項，就不送。
+    const fields = data.project.parent_id ? values : { ...values, routine: routine === "on" };
     const target = resolveTargetDate(target_quarter ?? "");
     // 認不得的選項就整個不送 target_date，寧可不動也不要把使用者原本填的洗掉。
     await api(`/projects/${data.project.id}`, patchBody(target === undefined ? fields : { ...fields, target_date: target }));
@@ -198,7 +198,7 @@ function SubProjects({ data, reload }: { data: ProjectDetail; reload(): void }) 
     <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2"><h2 id="subprojects-title" className="font-bold">{t("subprojects.title")}{children.length > 0 && <span className="ml-2 text-sm font-normal text-star-dim">{children.length}</span>}</h2>{children.length > 0 && <span className="text-xs text-star-dim">{t("subprojects.taskSummary", { done, total })}</span>}</div>
     {children.length ? <ul className="divide-y divide-nexus-line">{children.map((child) => <li key={child.id} className="py-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><Link className="font-semibold text-psi hover:text-star break-words" to={`/projects/${child.id}`}>{shortChildName(child.name, data.project.name)}</Link><span className="text-xs text-star-dim">{[child.owner_name, child.status !== "active" ? status[child.status] : "", child.target_date ? targetLabel(child.target_date) : ""].filter(Boolean).join(" · ")}</span></div>
-      <div className="mt-2 flex items-center gap-3"><div className="min-w-0 flex-1"><ProgressBar value={child.progress} /></div><span className="whitespace-nowrap text-xs text-star-dim">{t("subprojects.tasks", { done: child.task_done, total: child.task_total })}</span></div>
+      <div className="mt-2 flex items-center gap-3"><div className="min-w-0 flex-1"><ProgressBar value={child.progress} known={progressKnown(child)} /></div><span className="whitespace-nowrap text-xs text-star-dim">{t("subprojects.tasks", { done: child.task_done, total: child.task_total })}</span></div>
       {child.task_overdue > 0 && <p className="mt-1 text-xs text-danger">{t("subprojects.overdue", { count: child.task_overdue })}</p>}
     </li>)}</ul> : <p className="text-sm leading-6 text-star-dim">{t("subprojects.intro")}</p>}
     {data.permissions.can_manage && <form className="mt-4 flex flex-wrap gap-2" onSubmit={add}><input aria-label={t("subprojects.newName")} className="min-w-0 flex-1" maxLength={100} placeholder={t("subprojects.namePlaceholder", { name: data.project.name })} value={name} onChange={(event) => setName(event.target.value)} required /><button className="btn" disabled={busy}>{t(busy ? "common.processing" : "subprojects.add")}</button></form>}

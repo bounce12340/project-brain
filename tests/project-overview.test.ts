@@ -4,7 +4,7 @@ import { internalApi } from "../worker/mcp/internal-api";
 import { MCP_TOOLS, type ToolContext } from "../worker/mcp/tools";
 import { runDailyReminders } from "../worker/services/cron";
 import { sha256 } from "../worker/services/crypto";
-import { recentChanges } from "../worker/services/project-overview";
+import { openMilestones, recentChanges } from "../worker/services/project-overview";
 import { taipeiDate } from "../worker/services/time";
 import { loadActiveUser } from "../worker/services/session-user";
 import { buildWeeklyBrief, sendWeeklyBriefs } from "../worker/services/weekly-brief";
@@ -18,6 +18,7 @@ let env: Env;
 let sessions: Record<string, string>;
 let sent: Array<{ to: string; subject: string; text: string; html?: string; headers?: Record<string, string> }>;
 let mailFails: string[];
+let failOnce: boolean;
 
 async function request(as: string, method: string, path: string, json?: unknown) {
   const headers = new Headers({ Cookie: sessions[as] });
@@ -31,10 +32,11 @@ const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOStri
 const ahead = (days: number) => taipeiDate(new Date(Date.now() + days * 86_400_000));
 
 beforeEach(async () => {
-  sessions = {}; sent = []; mailFails = [];
+  sessions = {}; sent = []; mailFails = []; failOnce = false;
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     expect(String(input)).toContain("api.agentmail.to");
     const mail = JSON.parse(String(init?.body));
+    if (failOnce) { failOnce = false; return new Response("{}", { status: 500 }); }
     if (mailFails.includes(mail.to)) return new Response("{}", { status: 500 });
     sent.push(mail);
     return Response.json({ message_id: `m${sent.length}` });
@@ -69,6 +71,23 @@ describe("例行作業與階段", () => {
     await request("ra", "PATCH", "/api/projects/p_group", { routine: true, status: "paused" });
     expect((await one("SELECT last_activity_at FROM projects WHERE id='p_group'"))!.last_activity_at > "2026-02").toBe(true);
     expect((await request("qa", "PATCH", "/api/projects/p_all", { routine: true })).status).toBe(403);
+  });
+
+  it("設定表單每次都送全部欄位：只有分類變了，停滯的專案仍然停滯；真的改了日期才算有動", async () => {
+    const form = { product: "", site: "", start_date: "", visibility: "group", group_id: "grp_general", parent_id: "", status: "active", target_date: null, routine: false };
+    for (const change of [{ product: "Plenvu" }, { routine: true }]) {
+      expect((await request("ra", "PATCH", "/api/projects/p_group", { ...form, ...change })).status).toBe(200);
+      expect((await one("SELECT last_activity_at FROM projects WHERE id='p_group'"))!.last_activity_at).toBe("2026-01-01 00:00:00");
+    }
+    await request("ra", "PATCH", "/api/projects/p_group", { ...form, target_date: "2027-05-31" });
+    expect((await one("SELECT last_activity_at FROM projects WHERE id='p_group'"))!.last_activity_at > "2026-02").toBe(true);
+  });
+
+  it("子專案不留例行標記：移進母專案時清掉，直接標示會被擋", async () => {
+    await env.DB.prepare("UPDATE projects SET routine=1 WHERE id='p_group'").run();
+    await request("ra", "PATCH", "/api/projects/p_group", { parent_id: "p_all" });
+    expect(await one("SELECT parent_id,routine FROM projects WHERE id='p_group'")).toEqual({ parent_id: "p_all", routine: 0 });
+    expect((await request("ra", "PATCH", "/api/projects/p_group", { routine: true })).status).toBe(422);
   });
 
   it("例行作業（與它的子專案）不提醒「專案停滯」", async () => {
@@ -139,6 +158,25 @@ describe("近 7 天的變化", () => {
     expect(changes).toEqual([{ project_id: "p_all", kind: "phase", phase: "submitted" }, { project_id: "p_group", kind: "archived" }, { project_id: "p_all", kind: "milestone", text: "送件" }]);
   });
 
+  it("用狀態選單標成完成或封存也會列出來，改回進行中就清掉", async () => {
+    const kinds = async () => (await recentChanges(env.DB, ["p_all"])).map((change) => change.kind);
+    await request("ra", "PATCH", "/api/projects/p_all", { status: "done" });
+    expect(await kinds()).toEqual(["completed"]);
+    await env.DB.prepare("UPDATE projects SET completed_at='2026-01-01T00:00:00.000Z' WHERE id='p_all'").run();
+    await request("ra", "PATCH", "/api/projects/p_all", { status: "archived" });
+    expect(await kinds()).toEqual(["archived"]);
+    await request("ra", "PATCH", "/api/projects/p_all", { status: "active" });
+    expect(await one("SELECT archived_at,completed_at FROM projects WHERE id='p_all'")).toEqual({ archived_at: null, completed_at: null });
+  });
+
+  it("里程碑再多，每個專案最近的那一個都還在", async () => {
+    await env.DB.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO milestones (id,project_id,title,due_date,kind,done,position) SELECT 'x'||i,'p_group','舊的','2026-01-01','milestone',0,i FROM n").run();
+    await env.DB.prepare("INSERT INTO milestones (id,project_id,title,due_date,kind,done,position) VALUES ('late','p_all','送件','2027-01-05','milestone',0,1)").run();
+    const rows = await openMilestones(env.DB, ["p_group", "p_all"]);
+    expect(rows).toHaveLength(1000);
+    expect(rows.at(-1)).toEqual({ project_id: "p_all", title: "送件", due_date: "2027-01-05" });
+  });
+
   it("看不到的專案，變化與里程碑都不會送出去", async () => {
     await env.DB.prepare("INSERT INTO milestones (id,project_id,title,due_date,kind,done,position) VALUES ('s','p_secret','機密關卡','2027-01-01','milestone',0,1),('a','p_all','公開關卡','2027-01-01','milestone',0,1)").run();
     for (const id of ["p_secret", "p_group", "p_all"]) await request("ra", "PUT", `/api/projects/${id}/brief`, { headline: `${id} 的結論` });
@@ -165,7 +203,20 @@ describe("每週專案摘要", () => {
     expect(own.html).toContain("時程&#60;b&#62;來得及"); expect(own.html).not.toContain("<b>來得及");
     const other = await buildWeeklyBrief(env, (await loadActiveUser(env.DB, "qa"))!);
     expect(other.text).toContain("公開專案"); expect(other.text).not.toContain("RA 專案");
-    expect((await buildWeeklyBrief(env, (await loadActiveUser(env.DB, "b_admin"))!)).empty).toBe(true);
+    const none = await buildWeeklyBrief(env, (await loadActiveUser(env.DB, "b_admin"))!);
+    expect(none.empty).toBe(true);
+    for (const part of [none.text, none.html]) expect(part).toContain("這週沒有需要你處理的事");
+    // 母專案保密時，可見性沒跟著改的子專案也不寫進信裡
+    await env.DB.prepare("INSERT INTO projects (id,name,description,group_id,owner_id,visibility,status,progress,parent_id,decision_needed) VALUES ('kid','盡職調查','','grp_general','ra','all','active',10,'p_secret','是否加價')").run();
+    expect((await buildWeeklyBrief(env, (await loadActiveUser(env.DB, "qa"))!)).text).not.toMatch(/盡職調查|是否加價/);
+  });
+
+  it("暫停的專案日期過了不寫逾期；很久沒更新的說明原因", async () => {
+    await env.DB.prepare("UPDATE projects SET status='paused',target_date='2026-06-30',health='at_risk',health_at=? WHERE id='p_all'").bind(ago(1)).run();
+    await env.DB.prepare("UPDATE projects SET target_date=? WHERE id='p_group'").bind(ahead(60)).run();
+    const { text } = await buildWeeklyBrief(env, (await loadActiveUser(env.DB, "ra"))!);
+    expect(text).toContain("公開專案"); expect(text).not.toContain("已逾期");
+    expect(text).toMatch(/RA 專案\n　目標 .*，剩 60 天；超過 21 天沒更新/);
   });
 
   it("預設不寄；自己開了才寄，同一天重跑不重複；一個人失敗不影響其他人；停用的不寄", async () => {
@@ -179,6 +230,10 @@ describe("每週專案摘要", () => {
     expect(await sendWeeklyBriefs(env, friday)).toEqual({ sent: 1, skipped: 0, failed: 1 });
     expect(sent.map((mail) => mail.to)).toEqual(["ra@t.test"]);
     expect(await sendWeeklyBriefs(env, friday)).toEqual({ sent: 0, skipped: 0, failed: 0 });
+    // 寄信服務只失敗一次時，當場重試就會寄到
+    mailFails = []; failOnce = true;
+    expect(await sendWeeklyBriefs(env, friday + 3 * 86_400_000)).toEqual({ sent: 2, skipped: 0, failed: 0 });
+    await env.DB.prepare("UPDATE users SET weekly_brief=0 WHERE id='qa'").run();
     expect((await sendWeeklyBriefs(env, friday + 7 * 86_400_000)).sent).toBe(1);
   });
 

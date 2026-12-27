@@ -73,6 +73,6 @@ export interface ProjectDetail {
 }
 
 export interface ChildProject {
-  id: string; name: string; status: Project["status"]; progress: number; owner_id: string; owner_name: string;
+  id: string; name: string; status: Project["status"]; progress: number; progress_mode?: string; has_work?: number; owner_id: string; owner_name: string;
   start_date: string | null; target_date: string | null; task_total: number; task_done: number; task_overdue: number;
 }

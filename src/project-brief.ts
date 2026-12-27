@@ -17,13 +17,15 @@ export const QUIET_DAYS = 21;
 export const DUE_SOON_DAYS = 30;
 /** 已經收進「待更新」的專案，關鍵日期在這麼多天內就拉回「需要注意」：日期逼近卻沒人更新，正是主管該知道的。 */
 export const QUIET_DUE_DAYS = 90;
+/** 例行作業只在關鍵日期剩這麼多天時才出現；它本來就很少更新，不套用上面兩條。 */
+export const ROUTINE_DUE_DAYS = 7;
 /** 「需要主管決定的事」超過這麼多天沒有人再確認，就提醒負責人看看是不是已經決定了。 */
 export const DECISION_REVIEW_DAYS = 14;
 
 export type BriefProject = Pick<Project, "id" | "name" | "status" | "progress" | "health" | "health_at" | "headline" | "headline_at" | "decision_needed" | "decision_at" | "last_note_at" | "next_milestone" | "target_date" | "parent_id" | "routine" | "phase"> & { last_activity_at?: string };
 export type BriefBucket = "attention" | "ongoing" | "quiet" | "routine" | "paused" | "done";
 /** lit：燈號來自哪個專案（母專案自己或某個子專案）；keyDate：母子專案裡最近的關鍵日期。 */
-export interface BriefItem<T extends BriefProject> { project: T; children: T[]; light: Health | null; lit: T | null; keyDate: KeyDate<T> | null; overdue: boolean; dueSoon: boolean }
+export interface BriefItem<T extends BriefProject> { project: T; children: T[]; light: Health | null; lit: T | null; keyDate: KeyDate<T> | null; overdue: boolean; dueSoon: boolean; /** 母子專案都超過 QUIET_DAYS 天沒有動靜。 */ idle: boolean }
 export interface KeyDate<T extends BriefProject = BriefProject> { date: string; title: string | null; project: T }
 export interface BriefBoardData<T extends BriefProject> { decisions: T[]; sections: Record<BriefBucket, BriefItem<T>[]> }
 
@@ -58,11 +60,15 @@ export const isLate = (project: BriefProject, today: string): boolean => project
 
 export const daysUntil = (date: string, today: string): number => Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
 
-/** 快到期：目標日在 30 天內；或很久沒更新、但關鍵日期在 90 天內。單純有里程碑快到、而且有在更新的，照常列在進行中。 */
-export function isDueSoon(project: BriefProject, today: string, now: number): boolean {
+/**
+ * 快到期：目標日在 30 天內；或很久沒更新（idle，看整個母子專案）、但關鍵日期在 90 天內。
+ * 單純有里程碑快到、而且有在更新的，照常列在進行中。例行作業只看日期是不是就在這幾天。
+ */
+export function isDueSoon(project: BriefProject, today: string, { idle, routine }: { idle: boolean; routine: boolean }): boolean {
   if (project.progress >= 100 || project.status === "paused") return false;
   const within = (date: string | null | undefined, days: number) => { if (!date) return false; const left = daysUntil(date, today); return left >= 0 && left <= days; };
-  return within(project.target_date, DUE_SOON_DAYS) || (idleDays(project, now) > QUIET_DAYS && within(nextKeyDate(project)?.date, QUIET_DUE_DAYS));
+  if (routine) return within(nextKeyDate(project)?.date, ROUTINE_DUE_DAYS);
+  return within(project.target_date, DUE_SOON_DAYS) || (idle && within(nextKeyDate(project)?.date, QUIET_DUE_DAYS));
 }
 
 function toItem<T extends BriefProject>(project: T, children: T[], today: string, now: number): BriefItem<T> {
@@ -75,11 +81,12 @@ function toItem<T extends BriefProject>(project: T, children: T[], today: string
   const running = open.filter((entry) => entry.status !== "paused");
   const keyDate = (running.length ? running : counted).map(nextKeyDate).filter((value): value is KeyDate<T> => value !== null).sort((a, b) => a.date.localeCompare(b.date))[0] ?? null;
   const overdue = running.some((entry) => isLate(entry, today));
-  const dueSoon = running.some((entry) => isDueSoon(entry, today, now));
-  return { project, children, light: lit && lightOf(lit), lit, keyDate, overdue, dueSoon };
+  const idle = Math.min(...all.map((entry) => idleDays(entry, now))) > QUIET_DAYS;
+  const dueSoon = running.some((entry) => isDueSoon(entry, today, { idle, routine: !!project.routine }));
+  return { project, children, light: lit && lightOf(lit), lit, keyDate, overdue, dueSoon, idle };
 }
 
-export function briefBucket(item: BriefItem<BriefProject>, now: number): BriefBucket {
+export function briefBucket(item: BriefItem<BriefProject>): BriefBucket {
   const all = [item.project, ...item.children];
   const open = unfinished(all);
   if (!open.length) return "done";
@@ -87,7 +94,7 @@ export function briefBucket(item: BriefItem<BriefProject>, now: number): BriefBu
   if (item.light === "off_track" || item.light === "at_risk" || item.overdue || item.dueSoon) return "attention";
   if (open.every((entry) => entry.status === "paused")) return "paused";
   if (item.project.routine) return "routine";
-  return Math.min(...all.map((entry) => idleDays(entry, now))) > QUIET_DAYS ? "quiet" : "ongoing";
+  return item.idle ? "quiet" : "ongoing";
 }
 
 /** 1/15；離今天超過 10 個月或已過去超過 2 個月時加上年份，免得看錯年。 */
@@ -107,7 +114,7 @@ export function buildBriefBoard<T extends BriefProject>(projects: T[], now = Dat
   for (const project of projects) {
     if (project.parent_id && ids.has(project.parent_id)) continue;
     const item = toItem(project, byParent.get(project.id) ?? [], today, now);
-    sections[briefBucket(item, now)].push(item);
+    sections[briefBucket(item)].push(item);
   }
   const byDate = (a: BriefItem<T>, b: BriefItem<T>) => (a.keyDate?.date ?? "9999").localeCompare(b.keyDate?.date ?? "9999") || a.project.name.localeCompare(b.project.name, "zh-Hant");
   for (const list of Object.values(sections)) list.sort(byDate);
@@ -146,11 +153,22 @@ export function decisionStale(project: BriefProject, now = Date.now()): boolean 
 
 export interface ProductGroup<T extends BriefProject> { product: string; items: BriefItem<T>[]; lit: T | null; keyDate: KeyDate<T> | null }
 
-/** 同一個產品的專案放在一起。例行作業、暫停與已完成的不列；沒填產品的放最後一組（product 是空字串）。 */
-export function groupByProduct<T extends BriefProject & { product?: string }>({ sections }: BriefBoardData<T>): ProductGroup<T>[] {
+/**
+ * 同一個產品的專案放在一起。例行作業、暫停與已完成的不列；沒填產品的放最後一組（product 是空字串）。
+ * 子專案的產品和母專案不同時，放到它自己的產品底下，否則那個產品的紅燈會藏在別組裡。
+ */
+export function groupByProduct<T extends BriefProject & { product?: string }>({ sections }: BriefBoardData<T>, now = Date.now()): ProductGroup<T>[] {
+  const today = localDay(new Date(now).toISOString())!;
+  const productOf = (project: T) => (project.product ?? "").replace(/\s+/g, " ").trim();
   const groups = new Map<string, ProductGroup<T>>();
-  for (const item of [...sections.attention, ...sections.ongoing, ...sections.quiet]) {
-    const product = (item.project.product ?? "").replace(/\s+/g, " ").trim();
+  const items = [...sections.attention, ...sections.ongoing, ...sections.quiet].flatMap((item) => {
+    const own = productOf(item.project).toLowerCase();
+    const apart = item.children.filter((child) => productOf(child) && productOf(child).toLowerCase() !== own);
+    if (!apart.length) return [item];
+    return [toItem(item.project, item.children.filter((child) => !apart.includes(child)), today, now), ...apart.filter((child) => child.progress < 100 && child.status !== "paused").map((child) => toItem(child, [], today, now))];
+  });
+  for (const item of items) {
+    const product = productOf(item.project);
     const key = product.toLowerCase();
     const group = groups.get(key) ?? { product, items: [], lit: null, keyDate: null };
     group.items.push(item);
@@ -184,7 +202,7 @@ export type ProjectChange = { project_id: string } & (
   | { kind: "headline"; text: string }
   | { kind: "phase"; phase: ProjectPhase }
   | { kind: "milestone"; text: string }
-  | { kind: "created" } | { kind: "archived" }
+  | { kind: "created" } | { kind: "completed" } | { kind: "archived" }
 );
 
 /** 變化依專案收成一列；燈號變差的排最前面，其餘照專案名稱。只留 projects 裡有的（套用組別等篩選）。 */

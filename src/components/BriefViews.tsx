@@ -29,6 +29,7 @@ function changeText(change: ProjectChange, text: BriefText, lang: "zh" | "en", l
     case "phase": return fill(text.changePhase, { phase: PHASE_LABEL[lang][change.phase] });
     case "milestone": return fill(text.changeMilestone, { text: change.text });
     case "created": return text.changeCreated;
+    case "completed": return text.changeCompleted;
     case "archived": return text.changeArchived;
   }
 }
@@ -48,6 +49,7 @@ export function RecentChanges({ changes, projects }: { changes: ProjectChange[];
       <Link className="font-semibold hover:text-psi" to={`/projects/${project.id}`}>{project.name}</Link>
       <span className="text-star-dim">　{items.map((change) => changeText(change, text, lang, (value) => t(HEALTH_KEY[value]))).join(text.listSeparator)}</span>
     </li>)}</ul>
+    {!all && rows.length > CHANGES_SHOWN && <p className="print-only mt-2 text-sm">{fill(text.notListed, { count: rows.length - CHANGES_SHOWN })}</p>}
     {rows.length > CHANGES_SHOWN && <button type="button" className="mt-3 text-sm font-semibold text-psi hover:text-star" aria-expanded={all} onClick={() => setAll(!all)}>{all ? text.hide : fill(text.moreChanges, { count: rows.length - CHANGES_SHOWN })}</button>}
   </section>;
 }
