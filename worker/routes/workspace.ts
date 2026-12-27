@@ -56,7 +56,7 @@ workspaceRoutes.get("/portfolio", async (c) => {
     today,
     projects: rows.map((row) => ({
       id: row.id, name: row.name, parent_id: row.parent_id ?? null, group_id: row.group_id, group_name: row.group_name,
-      status: row.status, progress: row.progress, health: row.health ?? null, health_at: row.health_at ?? null,
+      status: row.status, progress: row.progress, progress_mode: row.progress_mode, has_work: row.has_work, phase: row.phase ?? null, routine: row.routine, health: row.health ?? null, health_at: row.health_at ?? null,
       risk_level: row.risk_level ?? null, owner_id: row.owner_id, owner_name: row.owner_name, product: row.product,
       start_date: row.start_date, target_date: row.target_date, last_activity_at: row.last_activity_at,
       visibility: row.visibility,

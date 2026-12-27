@@ -7,6 +7,7 @@ export interface PortfolioRow {
   health: string | null; health_at: string | null; risk_level: "low" | "medium" | "high" | null;
   owner_id: string; owner_name: string; product: string; start_date: string | null; target_date: string | null;
   last_activity_at: string; visibility: string;
+  progress_mode?: string; has_work?: number;
   task_total: number; task_done: number; task_overdue: number; last_update_at: string | null;
 }
 

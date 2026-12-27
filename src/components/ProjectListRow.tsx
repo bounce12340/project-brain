@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { HealthBadge, ProgressBar, StatusStamp } from "./UI";
 import { ProjectGlance } from "./ProjectGlance";
 import { useT } from "../i18n/LangContext";
+import { progressKnown } from "../project-brief";
 import type { Project } from "../types";
 
 /**
@@ -36,14 +37,14 @@ export function ProjectListRow({ project, related, expanded, onToggle, tour }: {
             {related.length > 0 && <span className="text-psi">{t("projects.related")} {related.length}</span>}
           </span>
         </span>
-        <span className="hidden w-44 shrink-0 sm:block"><ProgressBar value={project.progress} /></span>
+        <span className="hidden w-44 shrink-0 sm:block"><ProgressBar value={project.progress} known={progressKnown(project)} /></span>
       </button>
       <Link className="shrink-0 text-sm font-semibold text-psi hover:text-star" to={`/projects/${project.id}`}
         aria-label={t("projects.openNamed", { name: project.name })}>{t("projects.openProject")}</Link>
     </div>
 
     {expanded && <div className="border-t border-nexus-line px-3 py-4">
-      <div className="mb-4 sm:hidden"><ProgressBar value={project.progress} /></div>
+      <div className="mb-4 sm:hidden"><ProgressBar value={project.progress} known={progressKnown(project)} /></div>
       <ProjectGlance projectId={project.id} openLink={false} />
       {related.length > 0 && <div className="mt-5 border-t border-nexus-line pt-4">
         <p className="mb-2 text-xs font-semibold text-gold-bright">{t("projects.related")}</p>

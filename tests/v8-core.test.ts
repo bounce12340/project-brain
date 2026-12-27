@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import tailwindConfig from "../tailwind.config";
 import { scheduledJobForCron } from "../worker/services/schedule";
@@ -44,8 +45,14 @@ describe("V8 report periods and privacy", () => {
 describe("V8 cron, timeline and typography", () => {
   it("routes the monthly cron separately", () => {
     expect(scheduledJobForCron("30 0 1 * *")).toBe("monthly-reports");
-    expect(scheduledJobForCron("30 0 * * 1")).toBe("weekly-reports");
+    expect(scheduledJobForCron("30 0 * * MON")).toBe("weekly-reports");
     expect(scheduledJobForCron("0 1 * * *")).toBe("daily-reminders");
+  });
+
+  it("設定檔的每個排程都對得到工作，星期一律寫英文縮寫（Cloudflare 的 1 是星期日）", () => {
+    const crons = [...readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8").match(/"crons": \[([^\]]+)\]/)![1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+    expect(crons.map(scheduledJobForCron).sort()).toEqual(["daily-reminders", "monthly-reports", "project-risk", "weekly-reports"]);
+    for (const cron of crons) expect(cron.split(" ")[4], cron).toMatch(/^(\*|[A-Z]{3})$/);
   });
 
   it("groups timeline projects into ordered group lanes", () => {

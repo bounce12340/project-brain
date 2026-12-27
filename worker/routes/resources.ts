@@ -10,6 +10,7 @@ import { milestoneDateRangeError } from "../services/milestone-dates";
 import { progressAuditExcerpt } from "../services/progress-updates";
 import { parseHealth, refreshProjectHealth, HEALTH_LABEL } from "../services/project-health";
 import { parseProjectBrief, saveProjectBrief, setHealthWithBrief } from "../services/briefs";
+import { PHASE_LABEL } from "../../src/project-phase";
 import { wouldCreateDependencyCycle, type DependencyEdge } from "../services/dependencies";
 import { activeUserInCompany } from "../services/tenant";
 
@@ -200,14 +201,14 @@ resourcesRoutes.patch("/milestones/:id", async (c) => {
   if (!access) return c.json({ error: "找不到里程碑" }, 404);
   if (!canEditProgress(c.get("user"), access)) return c.json({ error: "沒有編輯權限" }, 403);
   const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
-  const current = await c.env.DB.prepare("SELECT * FROM milestones WHERE id=?").bind(id).first<{ title: string; due_date: string | null; end_date: string | null; done: number; position: number; kind: "milestone" | "event" }>();
+  const current = await c.env.DB.prepare("SELECT * FROM milestones WHERE id=?").bind(id).first<{ title: string; due_date: string | null; end_date: string | null; done: number; done_at: string | null; position: number; kind: "milestone" | "event" }>();
   if (!current) return c.json({ error: "找不到里程碑" }, 404);
   const done = current.kind === "event" ? 1 : ("done" in body ? (body.done ? 1 : 0) : current.done);
   const dueDate = "due_date" in body ? optionalString(body, "due_date") : current.due_date;
   const endDate = "end_date" in body ? optionalString(body, "end_date") : current.end_date;
   const dateError = milestoneDateRangeError(dueDate, endDate);
   if (dateError) return c.json({ error: dateError }, 422);
-  await c.env.DB.prepare("UPDATE milestones SET title=?,due_date=?,end_date=?,done=?,done_at=?,position=? WHERE id=?").bind(optionalString(body, "title") ?? current.title, dueDate, endDate, done, done ? new Date().toISOString() : null, "position" in body ? integer(body, "position") : current.position, id).run();
+  await c.env.DB.prepare("UPDATE milestones SET title=?,due_date=?,end_date=?,done=?,done_at=?,position=? WHERE id=?").bind(optionalString(body, "title") ?? current.title, dueDate, endDate, done, done ? (current.done ? current.done_at : new Date().toISOString()) : null, "position" in body ? integer(body, "position") : current.position, id).run();
   await touchProject(c.env.DB, projectId);
   const events: AutomationEvent[] = [];
   if (!current.done && done) events.push({ type: "milestone_done" });
@@ -277,7 +278,7 @@ resourcesRoutes.put("/projects/:id/brief", async (c) => {
   const healthLogged = health ? await setHealthWithBrief(c.env.DB, projectId, user.id, health, brief.headline ?? null) : false;
   await saveProjectBrief(c.env.DB, projectId, brief);
   if (healthLogged) await touchProject(c.env.DB, projectId);
-  await writeAudit(c.env.DB, user, "project_brief", "project", projectId, `更新主管摘要${brief.headline ? `：「${brief.headline}」` : ""}`);
+  await writeAudit(c.env.DB, user, "project_brief", "project", projectId, `更新主管摘要${brief.headline ? `：「${brief.headline}」` : ""}${brief.phase !== undefined ? `（階段：${brief.phase ? PHASE_LABEL.zh[brief.phase] : "清除"}）` : ""}`);
   return c.json({ ok: true, health_logged: healthLogged });
 });
 

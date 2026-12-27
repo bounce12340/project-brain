@@ -9,6 +9,7 @@ import { recomputeAutoProgress } from "../services/auto-progress";
 import { runAutomationRules } from "../services/automation";
 import { projectInCompany } from "../services/workspace-scope";
 import { regKeySince } from "../services/briefs";
+import { openMilestones, recentChanges } from "../services/project-overview";
 
 export const generalRoutes = new Hono<AppContext>();
 
@@ -36,7 +37,7 @@ generalRoutes.get("/dashboard", async (c) => {
   const qaIds = ids.length && (user.role === "admin" || user.group_id === "grp_qa" || user.group_type === "qa")
     ? visible.filter((row) => row.group_type === "qa").map((row) => row.id) : [];
   const inList = placeholders(ids.length);
-  const [overdueResult, updateResult, enrollmentResult, feeResult, krCounts, licenseResult, todoCount, weekUpdates, nextMilestones, regActions] = await Promise.all([
+  const [overdueResult, updateResult, enrollmentResult, feeResult, krCounts, licenseResult, todoCount, weekUpdates, milestones, regActions, changes] = await Promise.all([
     ids.length ? c.env.DB.prepare(`SELECT COUNT(*) AS value FROM milestones WHERE kind='milestone' AND done=0 AND COALESCE(end_date, due_date) < ? AND project_id IN (${inList})`).bind(today, ...ids).first<number>("value") : null,
     ids.length ? c.env.DB.prepare(`SELECT pu.*,p.name AS project_name,u.name AS author_name FROM progress_updates pu JOIN projects p ON p.id=pu.project_id JOIN users u ON u.id=pu.author_id WHERE pu.project_id IN (${inList}) ORDER BY pu.created_at DESC LIMIT 12`).bind(...ids).all<Record<string, unknown>>() : null,
     ids.length ? c.env.DB.prepare(`SELECT ce.record_date,ce.count,ce.project_id,p.name AS project_name,cs.target_n FROM clinical_enrollments ce JOIN projects p ON p.id=ce.project_id JOIN clinical_settings cs ON cs.project_id=p.id WHERE ce.project_id IN (${inList}) ORDER BY ce.record_date`).bind(...ids).all<Record<string, unknown>>() : null,
@@ -45,11 +46,14 @@ generalRoutes.get("/dashboard", async (c) => {
     qaIds.length ? c.env.DB.prepare(`SELECT l.id,l.name,l.subject,l.expires_at,l.status,p.id AS project_id,p.name AS project_name FROM licenses l JOIN projects p ON p.id=l.project_id WHERE l.status!='已停用' AND l.expires_at<=? AND l.project_id IN (${placeholders(qaIds.length)}) ORDER BY l.expires_at`).bind(addDaysForDashboard(today, 90), ...qaIds).all<Record<string, unknown>>() : null,
     c.env.DB.prepare("SELECT COUNT(*) AS value FROM todos WHERE user_id=? AND done=0 AND due_date=?").bind(user.id, today).first<number>("value"),
     ids.length ? c.env.DB.prepare(`SELECT COUNT(*) AS value FROM progress_updates WHERE created_at>=? AND project_id IN (${inList})`).bind(weekAgo, ...ids).first<number>("value") : 0,
-    // 每個專案最近的一個未完成里程碑，主管摘要的「下一關鍵」用。
-    ids.length ? c.env.DB.prepare(`SELECT project_id,title,due_date FROM (SELECT project_id,title,COALESCE(end_date, due_date) AS due_date,ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY COALESCE(end_date, due_date), position) AS rn FROM milestones WHERE kind='milestone' AND done=0 AND COALESCE(end_date, due_date) IS NOT NULL AND project_id IN (${inList})) WHERE rn=1`).bind(...ids).all<{ project_id: string; title: string; due_date: string }>() : null,
+    // 主管摘要的「下一關鍵」與關鍵日期用；結案的專案不用列。
+    openMilestones(c.env.DB, visible.filter((row) => row.status === "active" || row.status === "paused").map((row) => row.id)),
     c.env.DB.prepare("SELECT id,brief_title,brief_impact,brief_action,entry_date,brief_stale_at,COUNT(*) OVER () AS total FROM reg_entries WHERE company_id=? AND status='published' AND brief_confirmed=1 AND impact_level='action' AND entry_date>=? ORDER BY entry_date DESC, created_at DESC LIMIT 3").bind(user.company_id, regKeySince(today)).all<{ total: number } & Record<string, unknown>>(),
+    recentChanges(c.env.DB, ids),
   ]);
-  const nextByProject = new Map((nextMilestones?.results ?? []).map((row) => [row.project_id, { title: row.title, due_date: row.due_date }]));
+  // 查詢已依日期排好，每個專案第一個遇到的就是最近的。
+  const nextByProject = new Map<string, { title: string; due_date: string }>();
+  for (const { project_id, title, due_date } of milestones) if (!nextByProject.has(project_id)) nextByProject.set(project_id, { title, due_date });
   overdue = overdueResult ?? 0;
   updates = updateResult?.results ?? [];
   enrollments = enrollmentResult?.results ?? [];
@@ -68,6 +72,7 @@ generalRoutes.get("/dashboard", async (c) => {
     projects: visible.map(({ member_ids_csv, ...row }) => ({ ...row, member_ids: member_ids_csv?.split(",").filter(Boolean) ?? [], next_milestone: nextByProject.get(row.id) ?? null })), recent_updates: updates,
     // 需行動的法規：儀表板只放前 3 則，總數讓畫面知道還有幾則。
     regulations: { total: regActions.results[0]?.total ?? 0, items: regActions.results.map(({ total: _total, ...item }) => item) },
+    open_milestones: milestones, changes,
     charts: { group_status: [...groupStatus.values()], clinical_enrollments: enrollments, bd_fees: fees },
     v6: { quarter, key_results: keyResults, license_alerts: licenseAlerts },
   });

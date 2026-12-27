@@ -152,7 +152,7 @@ Secrets 必須從 `.dev.vars` 讀取並透過 stdin 傳給 Wrangler，不要放�
 | Cron | 台北時間 | 工作 |
 |---|---|---|
 | `0 1 * * *` | 每日 09:00 | 先抓 TFDA RSS 建立待審草稿，再執行里程碑／待辦／BD 停滯／QA 證照效期／專案停滯／自動歸檔與 Email 彙整；抓取失敗不阻斷提醒 |
-| `30 0 * * 1` | 每週一 08:30 | 上週全公司與各組 AI 週報 |
+| `30 0 * * MON` | 每週一 08:30 | 上週全公司與各組 AI 週報 |
 | `30 0 1 * *` | 每月 1 日 08:30 | 上月全公司與各組 AI 月報 |
 
 LLM 失敗時報告仍保存純數據版；預生成報告一律排除保密專案並於文末註記。寄信先用 Cloudflare Email Service（寄件網域需先在 Email Service > Email Sending 完成 Onboard Domain），沒寄成時改用 AgentMail；收件人在 Cloudflare 封鎖名單上時不改寄。兩者都未設定時僅略過 Email，站內通知不受影響。

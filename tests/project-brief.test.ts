@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BRIEF_TEXT, fill } from "../src/brief-i18n";
-import { briefReady, buildBriefBoard, canPrepareBrief, childHeadline, decisionStale, headlineOutdated, isLate, missingHeadlines, nextKeyDate, readDashboardView, shortDate, type BriefProject } from "../src/project-brief";
+import { briefReady, buildBriefBoard, canPrepareBrief, changesByProject, childHeadline, decisionStale, groupByProduct, headlineOutdated, isLate, keyDateCalendar, missingHeadlines, nextKeyDate, progressKnown, readBriefLayout, readDashboardView, shortDate, type BriefProject } from "../src/project-brief";
 
 const NOW = Date.parse("2026-12-26T04:00:00Z");
 const project = (id: string, extra: Partial<BriefProject> = {}): BriefProject => ({ id, name: id, status: "active", progress: 40, health: null, health_at: null, headline: null, headline_at: null, decision_needed: null, next_milestone: null, target_date: null, parent_id: null, last_activity_at: "2026-12-20 00:00:00", ...extra });
@@ -50,17 +50,45 @@ describe("儀表板主管版面的分區", () => {
 
   it("關鍵日期已過的移到需要注意，就算很久沒更新；暫停的除外；目標日比里程碑早時看目標日", () => {
     const late = { next_milestone: { title: "送件", due_date: "2026-12-01" } };
-    const { sections } = buildBriefBoard([project("逾期", { ...late, last_activity_at: "2026-10-01 00:00:00" }), project("停", { ...late, status: "paused" }), project("今天", { target_date: "2026-12-26" })], NOW);
-    expect([ids(sections.attention), ids(sections.paused), ids(sections.ongoing)]).toEqual([["逾期"], ["停"], ["今天"]]);
+    const { sections } = buildBriefBoard([project("逾期", { ...late, last_activity_at: "2026-10-01 00:00:00" }), project("停", { ...late, status: "paused" }), project("還早", { target_date: "2027-06-30" })], NOW);
+    expect([ids(sections.attention), ids(sections.paused), ids(sections.ongoing)]).toEqual([["逾期"], ["停"], ["還早"]]);
     expect(nextKeyDate(project("a", { target_date: "2026-12-16", next_milestone: { title: "收尾", due_date: "2027-02-01" } }))).toMatchObject({ date: "2026-12-16", title: null });
     // 子專案逾期時母專案一起移過去，日期標出是哪個子專案；做完的子專案不算
     const parent = buildBriefBoard([project("母"), project("子", { parent_id: "母", ...late }), project("完", { parent_id: "母", progress: 100, target_date: "2026-01-01" })], NOW).sections.attention[0];
     expect(parent.keyDate).toMatchObject({ date: "2026-12-01", project: { id: "子" } });
     // 暫停的子專案日期過了不算逾期，也不蓋掉母專案自己的日期
-    const running = buildBriefBoard([project("母", { target_date: "2027-01-15" }), project("停子", { parent_id: "母", status: "paused", target_date: "2026-11-16" })], NOW).sections.ongoing[0];
-    expect([running.keyDate?.date, isLate(project("停", { status: "paused", target_date: "2026-11-16" }), "2026-12-26")]).toEqual(["2027-01-15", false]);
+    const running = buildBriefBoard([project("母", { target_date: "2027-03-15" }), project("停子", { parent_id: "母", status: "paused", target_date: "2026-11-16" })], NOW).sections.ongoing[0];
+    expect([running.keyDate?.date, isLate(project("停", { status: "paused", target_date: "2026-11-16" }), "2026-12-26")]).toEqual(["2027-03-15", false]);
     // 用台北日期判斷：UTC 還是 25 日、台北已經 26 日時，25 日到期就是逾期
     expect(ids(buildBriefBoard([project("昨天", { target_date: "2026-12-25" })], Date.parse("2026-12-25T17:00:00Z")).sections.attention)).toEqual(["昨天"]);
+  });
+
+  it("快到期：目標日 30 天內一律提醒；很久沒更新而關鍵日期在 90 天內的拉回來；有在更新的里程碑照常", () => {
+    const quiet = { last_activity_at: "2026-11-18 00:00:00" };
+    const { sections } = buildBriefBoard([
+      project("剩五天", { target_date: "2026-12-31", ...quiet }), project("今天到期", { target_date: "2026-12-26" }), project("剩三十一天", { target_date: "2027-01-26" }),
+      project("展延", { target_date: "2027-02-28", ...quiet }), project("還很久", { target_date: "2027-09-30", ...quiet }),
+      project("里程碑快到但有在動", { next_milestone: { title: "送件", due_date: "2027-01-05" } }),
+      project("暫停", { status: "paused", target_date: "2026-12-31" }), project("做完", { progress: 100, target_date: "2026-12-31" }),
+    ], NOW);
+    expect(ids(sections.attention)).toEqual(["今天到期", "剩五天", "展延"]);
+    expect(ids(sections.ongoing)).toEqual(["里程碑快到但有在動", "剩三十一天"]);
+    expect([ids(sections.quiet), ids(sections.paused), ids(sections.done)]).toEqual([["還很久"], ["暫停"], ["做完"]]);
+    expect(sections.attention.map((entry) => entry.idle)).toEqual([false, true, true]);
+    // 「很久沒更新」看整個母子專案：子專案昨天才更新過，就不是沒人管
+    const family = buildBriefBoard([project("母", { last_activity_at: "2026-11-20 00:00:00", next_milestone: { title: "送件", due_date: "2027-03-15" } }), project("子", { parent_id: "母", last_activity_at: "2026-12-25 00:00:00" })], NOW).sections;
+    expect([ids(family.attention), ids(family.ongoing)]).toEqual([[], ["母"]]);
+  });
+
+  it("例行作業平常收起來（不管多久沒更新），有風險或日期到了才移到需要注意；子專案跟著母專案", () => {
+    const { sections } = buildBriefBoard([
+      project("一般事務", { routine: 1, last_activity_at: "2026-09-29 00:00:00" }), project("GMP", { routine: 1 }), project("GMP子", { parent_id: "GMP" }),
+      project("財務", { routine: 1, next_milestone: { title: "季報", due_date: "2026-06-15" } }), project("停", { routine: 1, status: "paused" }),
+      // 例行作業本來就很少更新：下一季的關卡不會把它一直留在需要注意，剩一週內才出現
+      project("季報", { routine: 1, last_activity_at: "2026-11-01 00:00:00", next_milestone: { title: "Q1", due_date: "2027-03-15" } }), project("這週", { routine: 1, next_milestone: { title: "月報", due_date: "2026-12-31" } }),
+    ], NOW);
+    expect(ids(sections.routine).sort()).toEqual(["GMP", "一般事務", "季報"]);
+    expect([ids(sections.attention), ids(sections.paused), ids(sections.quiet)]).toEqual([["財務", "這週"], ["停"], []]);
   });
 
   it("做完的子專案留著的舊燈號不會讓母專案一直在需要注意", () => {
@@ -84,6 +112,42 @@ describe("儀表板主管版面的分區", () => {
     const [mixed] = buildBriefBoard([project("母"), project("完", { parent_id: "母", progress: 100, headline: "做完了" }), project("甲", { ...red }), project("乙", { parent_id: "母", headline: "x" })], NOW).sections.attention;
     expect([mixed.lit?.id, childHeadline(mixed)?.id]).toEqual(["甲", "乙"]);
     expect(missingHeadlines(buildBriefBoard([project("母"), project("乙", { parent_id: "母", headline: "x" }), project("丙")], NOW))).toBe(1);
+  });
+});
+
+describe("換個角度看專案", () => {
+  it("依產品分組：寫法只差大小寫與空白的算同一個；例行、暫停、完成的不列；沒填產品的放最後", () => {
+    const item = (id: string, product: string, extra = {}) => ({ ...project(id, extra), product });
+    const board = buildBriefBoard([item("查登", "Plenvu", { target_date: "2027-05-31" }), item("合約", "plenvu ", { health: "at_risk", health_at: "2026-12-20 00:00:00" }), item("展延", "Salagen", { target_date: "2027-02-28" }), item("無", ""), item("例行", "Salagen", { routine: 1 }), item("停", "Salagen", { status: "paused" })], NOW);
+    const groups = groupByProduct(board, NOW);
+    expect(groups.map((group) => [group.product.toLowerCase(), ids(group.items).sort(), group.lit?.id ?? null, group.keyDate?.date ?? null])).toEqual([
+      ["salagen", ["展延"], null, "2027-02-28"], ["plenvu", ["合約", "查登"], "合約", "2027-05-31"], ["", ["無"], null, null]]);
+    // 子專案的產品不同時放到自己的產品底下，紅燈才不會藏在別組；相同或沒填的留在母專案裡
+    const umbrella = groupByProduct(buildBriefBoard([item("總案", ""), item("A展延", "A", { parent_id: "總案", health: "off_track", health_at: "2026-12-20 00:00:00" }), item("雜項", "", { parent_id: "總案" }), item("A上市", "A", { health: "on_track", health_at: "2026-12-20 00:00:00" })], NOW), NOW);
+    expect(umbrella.map((group) => [group.product, ids(group.items).sort(), group.lit?.id ?? null, group.items.flatMap((entry) => entry.children.map((child) => child.id))])).toEqual([["A", ["A上市", "A展延"], "A展延", []], ["", ["總案"], null, ["雜項"]]]);
+  });
+
+  it("關鍵日期：從這個月起連續 12 個月，過期的另外列；暫停、完成與看不到的專案不列", () => {
+    const { late, months } = keyDateCalendar([project("a", { target_date: "2027-01-31" }), project("停", { status: "paused", target_date: "2027-01-01" }), project("完", { progress: 100, target_date: "2027-01-01" })], [
+      { project_id: "a", title: "過期的", due_date: "2026-12-04" }, { project_id: "a", title: "今天", due_date: "2026-12-26" }, { project_id: "a", title: "送件", due_date: "2027-01-15" },
+      { project_id: "a", title: "明年底", due_date: "2027-12-01" }, { project_id: "別人的", title: "x", due_date: "2027-01-01" }], "2026-12-26");
+    expect(months.map((month) => month.month)).toEqual(["2026-12", ...Array.from({ length: 11 }, (_, index) => `2027-${String(index + 1).padStart(2, "0")}`)]);
+    expect(late.map((entry) => entry.title)).toEqual(["過期的"]);
+    expect(months.map((month) => month.dates.map((entry) => entry.title)).slice(0, 2)).toEqual([["今天"], ["送件", null]]);
+    expect(months.flatMap((month) => month.dates)).toHaveLength(3);
+  });
+
+  it("近幾天的變化依專案收成一列，燈號變差的在前；篩掉的專案不出現", () => {
+    const rows = changesByProject([{ project_id: "a", kind: "milestone", text: "送件" }, { project_id: "b", kind: "health", from: "on_track", to: "off_track" }, { project_id: "a", kind: "health", from: "at_risk", to: "on_track" }, { project_id: "c", kind: "created" }], [{ id: "a", name: "甲" }, { id: "b", name: "乙" }]);
+    expect(rows.map((row) => [row.project.id, row.changes.length])).toEqual([["b", 1], ["a", 2]]);
+  });
+
+  it("自動進度但一件事都沒拆時不顯示百分比；手動填的 0% 與舊資料照常", () => {
+    expect([{ progress: 0, progress_mode: "auto", has_work: 0 }, { progress: 0, progress_mode: "auto", has_work: 1 }, { progress: 0, progress_mode: "manual", has_work: 0 }, { progress: 40, progress_mode: "auto", has_work: 0 }, { progress: 0, progress_mode: "auto" }].map(progressKnown)).toEqual([false, true, true, true, true]);
+  });
+
+  it("記住上次的看法；認不得的值回到依狀態", () => {
+    expect([readBriefLayout({ getItem: () => "product" }), readBriefLayout({ getItem: () => "x" }), readBriefLayout({ getItem: () => { throw new Error("blocked"); } })]).toEqual(["product", "state", "state"]);
   });
 });
 

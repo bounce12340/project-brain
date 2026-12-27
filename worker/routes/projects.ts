@@ -45,6 +45,7 @@ interface ProjectRow {
   target_date: string | null;
   auto_archive: number;
   archived_at: string | null;
+  completed_at: string | null;
   is_demo: number;
   last_activity_at: string;
   created_at: string;
@@ -67,6 +68,12 @@ interface ProjectRow {
   company_id: string;
   /** 最近一則有人寫的進度紀錄時間（不含自動化規則、系統自動寫的完成紀錄與百分比變動），用來判斷主管摘要是否過期。 */
   last_note_at: string | null;
+  /** 例行作業：沒有終點，主管版面平常收起來。 */
+  routine: number;
+  /** 查登、展延類案子目前的階段（src/project-phase.ts）；不適用為 null。 */
+  phase: string | null;
+  /** 自動進度有沒有東西可以算（任務、里程碑、待辦、KR，含子專案）；沒有的話 0% 沒有意義。 */
+  has_work: number;
 }
 
 interface ProgressUpdateRow {
@@ -93,7 +100,10 @@ export function accessFrom(row: ProjectRow): ProjectAccess {
 const PROJECT_ROW_SELECT = `
   SELECT p.*, u.name AS owner_name, g.name AS group_name, g.type AS group_type, g.company_id AS company_id,
          GROUP_CONCAT(pm.user_id) AS member_ids_csv,
-         (SELECT MAX(pu.created_at) FROM progress_updates pu WHERE pu.project_id = p.id AND pu.automated = 0 AND pu.content NOT LIKE '✔ 完成%' AND pu.content NOT GLOB '專案進度更新為 [0-9]*%') AS last_note_at
+         (SELECT MAX(pu.created_at) FROM progress_updates pu WHERE pu.project_id = p.id AND pu.automated = 0 AND pu.content NOT LIKE '✔ 完成%' AND pu.content NOT GLOB '專案進度更新為 [0-9]*%') AS last_note_at,
+         EXISTS (SELECT 1 FROM projects x WHERE (x.id = p.id OR x.parent_id = p.id) AND (
+           EXISTS (SELECT 1 FROM tasks WHERE project_id = x.id) OR EXISTS (SELECT 1 FROM milestones WHERE project_id = x.id AND kind = 'milestone')
+           OR EXISTS (SELECT 1 FROM todos WHERE project_id = x.id) OR EXISTS (SELECT 1 FROM key_results WHERE project_id = x.id))) AS has_work
   FROM projects p JOIN users u ON u.id = p.owner_id JOIN groups g ON g.id = p.group_id
   LEFT JOIN project_members pm ON pm.project_id = p.id
 `;
@@ -132,7 +142,7 @@ async function childSummaries(db: D1Database, user: AppContext["Variables"]["use
     FROM tasks WHERE project_id IN (${rows.map(() => "?").join(",")}) GROUP BY project_id`).bind(taipeiDate(), ...rows.map((row) => row.id)).all<{ project_id: string; total: number; done: number; overdue: number }>();
   const byProject = new Map(counts.results.map((row) => [row.project_id, row]));
   return rows.map((row) => ({
-    id: row.id, name: row.name, status: row.status, progress: row.progress, owner_id: row.owner_id, owner_name: row.owner_name,
+    id: row.id, name: row.name, status: row.status, progress: row.progress, progress_mode: row.progress_mode, has_work: row.has_work, owner_id: row.owner_id, owner_name: row.owner_name,
     start_date: row.start_date, target_date: row.target_date,
     task_total: byProject.get(row.id)?.total ?? 0, task_done: byProject.get(row.id)?.done ?? 0, task_overdue: byProject.get(row.id)?.overdue ?? 0,
   }));
@@ -299,7 +309,7 @@ projectsRoutes.patch("/:id", async (c) => {
   const body: Record<string, unknown> = await c.req.json().catch(() => ({}));
   const progress = boundedNumber(body, "progress", 0, 100);
   const manager = canManageProject(user, access);
-  const hasSettings = ["name", "description", "goal_summary", "product", "site", "visibility", "status", "start_date", "target_date", "auto_archive", "progress_mode", "group_id"].some((key) => key in body);
+  const hasSettings = ["name", "description", "goal_summary", "product", "site", "visibility", "status", "start_date", "target_date", "auto_archive", "progress_mode", "group_id", "routine"].some((key) => key in body);
   if (hasSettings && !manager) return c.json({ error: "只有 owner 或管理員可修改專案設定" }, 403);
   const current = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<ProjectRow>();
   if (!current) return c.json({ error: "找不到專案" }, 404);
@@ -322,8 +332,25 @@ projectsRoutes.patch("/:id", async (c) => {
     nextGroup = await c.env.DB.prepare("SELECT id,name FROM groups WHERE id=? AND company_id=?").bind(wantedGroup, user.company_id).first<{ id: string; name: string }>();
     if (!nextGroup) return c.json({ error: "找不到組別" }, 422);
   }
-  await c.env.DB.prepare(`UPDATE projects SET name=?, description=?, goal_summary=?, product=?, site=?, visibility=?, status=?, progress=?, start_date=?, target_date=?, auto_archive=?,progress_mode=?, updated_at=CURRENT_TIMESTAMP, last_activity_at=CURRENT_TIMESTAMP WHERE id=?`)
-    .bind(optionalString(body, "name") ?? current.name, description ?? current.description, goal ?? current.goal_summary, optionalString(body, "product") ?? current.product, optionalString(body, "site") ?? current.site, visibility, status, progress ?? current.progress, "start_date" in body ? optionalString(body, "start_date") : current.start_date, "target_date" in body ? optionalString(body, "target_date") : current.target_date, "auto_archive" in body ? booleanInt(body, "auto_archive", current.auto_archive) : current.auto_archive, progressMode, id).run();
+  const nextParentId = "parent_id" in body ? optionalString(body, "parent_id") : current.parent_id;
+  if (nextParentId && nextParentId === current.parent_id && body.routine === true) return c.json({ error: "子專案跟著母專案，請在母專案標示例行作業" }, 422);
+  const now = new Date().toISOString();
+  const next = {
+    name: optionalString(body, "name") ?? current.name, description: description ?? current.description, goal_summary: goal ?? current.goal_summary,
+    site: optionalString(body, "site") ?? current.site, visibility, status, progress: progress ?? current.progress,
+    start_date: "start_date" in body ? optionalString(body, "start_date") : current.start_date, target_date: "target_date" in body ? optionalString(body, "target_date") : current.target_date,
+    auto_archive: "auto_archive" in body ? booleanInt(body, "auto_archive", current.auto_archive) : current.auto_archive, progress_mode: progressMode,
+  };
+  // 分類用的欄位（例行作業、產品）不算專案有進展：設定表單每次都送出全部欄位，所以比較的是值，不是有沒有送。
+  // 停滯的專案不會因為整理資料就看起來有在動。
+  const moved = nextGroup !== null || nextParentId !== current.parent_id || (Object.keys(next) as Array<keyof typeof next>).some((key) => (next[key] ?? "") !== (current[key] ?? ""));
+  // 完成與封存的時間跟著狀態走；用狀態選單封存也要有時間，否則「近 7 天的變化」看不到。
+  const archivedAt = status !== "archived" ? null : current.status === "archived" ? current.archived_at : now;
+  const completedAt = status === "done" ? (current.status === "done" ? current.completed_at : now) : status === "archived" ? current.completed_at : null;
+  // 子專案的例行與否看母專案，自己不留標記，否則畫面上看不到也關不掉。
+  const routine = nextParentId ? 0 : "routine" in body ? booleanInt(body, "routine", current.routine) : current.routine;
+  await c.env.DB.prepare(`UPDATE projects SET ${Object.keys(next).map((key) => `${key}=?`).join(",")},product=?,routine=?,archived_at=?,completed_at=?,updated_at=CURRENT_TIMESTAMP${moved ? ",last_activity_at=CURRENT_TIMESTAMP" : ""} WHERE id=?`)
+    .bind(...Object.values(next), "product" in body ? optionalString(body, "product") ?? "" : current.product, routine, archivedAt, completedAt, id).run();
   if (progress !== null && progress !== current.progress) {
     await c.env.DB.prepare("INSERT INTO progress_updates (id, project_id, author_id, content, progress_snapshot) VALUES (?, ?, ?, ?, ?)")
       .bind(createId("upd"), id, user.id, `專案進度更新為 ${progress}%`, progress).run();
@@ -395,8 +422,8 @@ for (const [path, targetStatus] of [["/:id/archive", "archived"], ["/:id/unarchi
     const access = await getProjectAccess(c.env.DB, id, c.get("user"));
     if (!access) return c.json({ error: "找不到專案" }, 404);
     if (!canManageProject(user, access)) return c.json({ error: "沒有管理權限" }, 403);
-    await c.env.DB.prepare("UPDATE projects SET status=?, archived_at=?, updated_at=CURRENT_TIMESTAMP, last_activity_at=CURRENT_TIMESTAMP WHERE id=?")
-      .bind(targetStatus, targetStatus === "archived" ? new Date().toISOString() : null, id).run();
+    await c.env.DB.prepare("UPDATE projects SET status=?, archived_at=?, completed_at=CASE WHEN ?='archived' THEN completed_at END, updated_at=CURRENT_TIMESTAMP, last_activity_at=CURRENT_TIMESTAMP WHERE id=?")
+      .bind(targetStatus, targetStatus === "archived" ? new Date().toISOString() : null, targetStatus, id).run();
     await writeAudit(c.env.DB, user, targetStatus, "project", id, targetStatus === "archived" ? "歸檔專案" : "還原專案");
     return c.json({ ok: true });
   });

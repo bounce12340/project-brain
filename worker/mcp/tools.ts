@@ -12,6 +12,7 @@ import { stageColorFor } from "../services/stage-colors";
 import { HEALTH_LABEL, HEALTH_VALUES, type Health } from "../services/project-health";
 import { BRIEF_LIMITS } from "../../src/brief-limits";
 import { localDay } from "../../src/project-glance";
+import { PHASE_LABEL, PROJECT_PHASES, type ProjectPhase } from "../../src/project-phase";
 
 /**
  * 艾爾水晶提供給 AI 的工具。讀取類只查看；寫入類需要 mcp:write，每一筆都寫稽核紀錄，
@@ -36,6 +37,7 @@ interface ProjectListRow extends ProjectSummary {
   health?: Health | null; health_at?: string | null;
   risk_level?: RiskLevel | null; risk_summary?: string | null; risk_suggestions?: string | null; risk_updated_at?: string | null;
   headline?: string | null; headline_at?: string | null; decision_needed?: string | null; decision_at?: string | null;
+  phase?: ProjectPhase | null; phase_at?: string | null; routine?: number;
 }
 interface Stage { id: string; name: string; position: number }
 interface TaskRow { id: string; stage_id: string; title: string; description: string; done: number; start_date: string | null; due_date: string | null; assignee_name: string | null; fields?: Record<string, string> }
@@ -246,6 +248,7 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
         projects: rows.slice(0, 200).map((project) => ({
           id: project.id, name: project.name, ...(project.parent_id ? { parent: names.get(project.parent_id) ?? project.parent_id } : {}), group: project.group_name, status: STATUS_LABEL[project.status] ?? project.status,
           progress: project.progress, owner: project.owner_name, mine: mine(project), product: project.product || undefined,
+          ...(project.phase ? { phase: PHASE_LABEL.zh[project.phase] } : {}), ...(project.routine ? { routine: true } : {}),
           start_date: project.start_date, target_date: project.target_date, last_activity: project.last_activity_at,
           ...(project.health ? { health: HEALTH_LABEL[project.health], health_since: project.health_at?.slice(0, 10) } : {}),
           ...riskOf(project),
@@ -276,6 +279,8 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
         ...(project.health ? { health: HEALTH_LABEL[project.health], health_since: project.health_at?.slice(0, 10) } : {}),
         ...(project.risk_level ? { ai_risk: { level: RISK_LABEL[project.risk_level], summary: project.risk_summary ?? "", suggestions: riskSuggestions(project.risk_suggestions), analyzed_at: project.risk_updated_at?.slice(0, 10) ?? null } } : {}),
         ...(project.headline ? { headline: project.headline, headline_at: localDay(project.headline_at) } : {}),
+        ...(project.phase ? { phase: PHASE_LABEL.zh[project.phase], phase_since: localDay(project.phase_at) } : {}),
+        ...(project.routine ? { routine: true } : {}),
         ...(project.decision_needed ? { decision_needed: project.decision_needed, decision_at: localDay(project.decision_at) } : {}),
         progress: project.progress, progress_mode: project.progress_mode === "auto" ? (detail.children?.length ? "自動（依任務與里程碑，含子專案）" : "自動（依任務與里程碑）") : "手動",
         start_date: project.start_date, target_date: project.target_date, product: project.product || undefined, site: project.site || undefined,
@@ -731,7 +736,7 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
   tool({
     name: "update_project_settings",
     title: "修改專案設定",
-    description: "Change a project's start date, target date (目標日期), status — active (進行中), paused (暫停) or done (已完成) — or team (組別). Pass an empty string for a date to clear it. Changing the team moves its sub-projects too; a sub-project stays in its parent's team. Only the project owner or an admin may do this, as on the website. Archiving is only available on the website.",
+    description: "Change a project's start date, target date (目標日期), status — active (進行中), paused (暫停) or done (已完成) — team (組別), product (產品), phase (階段), or whether it is routine work (例行作業: ongoing upkeep without an end date, kept collapsed on the managers' dashboard). phase is for registration and renewal cases: preparing 準備, submitted 送件, reviewing 審查, supplement 補件, approved 核准; an empty string clears it. Pass an empty string for a date to clear it. Changing the team moves its sub-projects too; a sub-project stays in its parent's team. phase can be set by anyone who can edit the project's progress; the other fields need the project owner or an admin, as on the website. A sub-project follows its parent for routine. Archiving is only available on the website.",
     write: true,
     idempotent: true,
     inputSchema: { type: "object", additionalProperties: false, required: ["project"], properties: {
@@ -740,9 +745,12 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
       target_date: optionalDate,
       status: { type: "string", enum: ["active", "paused", "done"], description: "active＝進行中；paused＝暫停；done＝已完成" },
       group: { type: "string", minLength: 1, maxLength: 100, description: "組別名稱或 id，例如「RA/PV組」；子專案會一起改" },
+      product: { type: "string", maxLength: 100, description: "產品名稱；主管版面用它把同一個產品的專案放在一起，寫法要一致。空字串代表清除" },
+      phase: { type: "string", enum: [...PROJECT_PHASES, ""], description: "preparing＝準備、submitted＝送件、reviewing＝審查、supplement＝補件、approved＝核准；空字串＝不適用" },
+      routine: { type: "boolean", description: "true＝例行作業，沒有終點" },
     } },
     async run(args, ctx) {
-      const fields = ["start_date", "target_date", "status", "group"].filter((key) => args[key] !== undefined);
+      const fields = ["start_date", "target_date", "status", "group", "product", "phase", "routine"].filter((key) => args[key] !== undefined);
       if (!fields.length) throw new ToolError("沒有要修改的欄位");
       checkDate(args.start_date, "開始日"); checkDate(args.target_date, "目標日期");
       const project = await resolveProject(ctx, args.project);
@@ -754,16 +762,20 @@ export const MCP_TOOLS: McpTool<ToolContext>[] = [
       if (args.start_date !== undefined) body.start_date = start;
       if (args.target_date !== undefined) body.target_date = target;
       if (args.status !== undefined) body.status = args.status;
+      if (args.product !== undefined) body.product = text(args.product);
+      if (args.routine !== undefined) body.routine = args.routine;
       const group = args.group !== undefined ? await resolveGroup(ctx, args.group) : null;
       if (group) {
         if (current.parent_id && group.id !== current.group_id) throw new ToolError(`「${project.name}」是子專案，組別跟著母專案；請改母專案的組別。`);
         body.group_id = group.id;
       }
-      await ctx.api.send("PATCH", `/api/projects/${project.id}`, body);
-      const label = { start_date: "開始日", target_date: "目標日期", status: "狀態", group: "組別" } as Record<string, string>;
-      const shown = (key: string) => key === "status" ? STATUS_LABEL[String(args.status)] : key === "group" ? group!.name : (body[key] as string | null) ?? "（清除）";
+      if (Object.keys(body).length) await ctx.api.send("PATCH", `/api/projects/${project.id}`, body);
+      // 階段屬於主管摘要，走同一個端點；填階段不算專案有進展。
+      if (args.phase !== undefined) await ctx.api.send("PUT", `/api/projects/${project.id}/brief`, { phase: args.phase });
+      const label = { start_date: "開始日", target_date: "目標日期", status: "狀態", group: "組別", product: "產品", phase: "階段", routine: "例行作業" } as Record<string, string>;
+      const shown = (key: string) => key === "status" ? STATUS_LABEL[String(args.status)] : key === "group" ? group!.name : key === "routine" ? (args.routine ? "是" : "否") : key === "phase" ? (args.phase ? PHASE_LABEL.zh[args.phase as ProjectPhase] : "（清除）") : (body[key] as string | null) || "（清除）";
       await audit(ctx, "update_project_settings", "project", project.id, `修改「${project.name}」的${fields.map((key) => `${label[key]}為 ${shown(key)}`).join("、")}`);
-      return { ok: true, project: project.name, changed: Object.fromEntries(fields.map((key) => [key, key === "status" || key === "group" ? shown(key) : body[key]])) };
+      return { ok: true, project: project.name, changed: Object.fromEntries(fields.map((key) => [key, ["status", "group", "phase"].includes(key) ? shown(key) : body[key]])) };
     },
   }),
 ];

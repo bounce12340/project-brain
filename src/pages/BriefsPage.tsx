@@ -14,6 +14,13 @@ import type { Project, RegEntry } from "../types";
 /** 一次同時起草幾個專案：太多會讓語言模型排隊逾時。 */
 const DRAFT_CONCURRENCY = 2;
 
+/** 還沒寫結論、要重新確認、不用處理的三堆；每個專案剛好在其中一堆，分頁上的數字才會和內容一致。例行作業平常收起來，不必寫結論。 */
+function briefQueues(projects: Project[]) {
+  const missing = projects.filter((project) => !project.headline && !project.routine);
+  const outdated = projects.filter((project) => !missing.includes(project) && briefNeedsReview(project));
+  return { missing, outdated, ready: projects.filter((project) => !missing.includes(project) && !outdated.includes(project)) };
+}
+
 /** 整理主管摘要：把還沒有結論的專案、還沒確認的法規集中在一頁，AI 起草、逐則確認。 */
 export function BriefsPage() {
   const { lang } = useLang();
@@ -28,7 +35,8 @@ export function BriefsPage() {
   const loadRegs = () => api<{ entries: RegEntry[]; unbriefed_count: number; can_manage: boolean }>("/regwatch?view=unbriefed").then((result) => setRegs({ entries: result.can_manage ? result.entries : [], count: result.unbriefed_count, can_manage: result.can_manage })).catch(fail);
   useEffect(() => { void loadProjects(); void loadRegs(); }, []);
   const editable = useMemo(() => ongoingOnly(projects ?? []).filter((project) => project.progress < 100 && canPrepareBrief(project, user)), [projects, user]);
-  const pending = editable.filter((project) => !project.headline || briefNeedsReview(project));
+  const { missing, outdated } = briefQueues(editable);
+  const pending = [...missing, ...outdated];
   const tab = params.get("tab") === "regulations" && regs?.can_manage ? "regulations" : "projects";
   if (!projects || !regs) return error ? <ErrorBox message={error} /> : <Loading />;
   const tabs = [["projects", fill(text.tabProjects, { count: pending.length })], ...(regs.can_manage ? [["regulations", fill(text.tabRegulations, { count: regs.count })]] : [])];
@@ -50,9 +58,7 @@ function ProjectBriefs({ projects, onSaved }: { projects: Project[]; onSaved(): 
   useEffect(() => () => { stop.current = true; }, []);
   // 批次起草期間使用者可能已經自己存了某一案，那一案就不再起草，也不把草稿塞回去。
   const saved = useRef(new Set<string>());
-  const missing = projects.filter((project) => !project.headline);
-  const outdated = projects.filter((project) => project.headline && briefNeedsReview(project));
-  const ready = projects.filter((project) => project.headline && !briefNeedsReview(project));
+  const { missing, outdated, ready } = briefQueues(projects);
   const toDraft = missing.filter((project) => !drafts[project.id]);
   const draftAll = async () => {
     // 只需要記得這一輪期間存過的；名單每次都從還沒有結論的重新算。
@@ -80,7 +86,7 @@ function ProjectBriefs({ projects, onSaved }: { projects: Project[]; onSaved(): 
     {outdated.map((project) => card(project, text.hasUpdate, "text-warn"))}
     {!missing.length && !outdated.length && <Empty>{text.projectsDone}</Empty>}
     {ready.length > 0 && <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4" checked={showReady} onChange={(event) => setShowReady(event.target.checked)} />{fill(text.showReady, { count: ready.length })}</label>}
-    {showReady && ready.map((project) => card(project, text.ready, "text-ok"))}
+    {showReady && ready.map((project) => card(project, project.headline ? text.ready : text.routineReady, project.headline ? "text-ok" : "text-star-dim"))}
   </div>;
 }
 

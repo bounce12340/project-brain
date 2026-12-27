@@ -150,7 +150,7 @@ Secrets must be read from `.dev.vars` and passed to Wrangler through stdin; do n
 | Cron | Taipei time | Task |
 |---|---|---|
 | `0 1 * * *` | Daily at 09:00 | Fetch TFDA RSS first to create review drafts, then process milestone/to-do/BD inactivity/QA license expiration/project inactivity/automatic archiving reminders and the consolidated Email; fetch failures do not interrupt reminders |
-| `30 0 * * 1` | Every Monday at 08:30 | AI weekly reports for the whole company and each team for the previous week |
+| `30 0 * * MON` | Every Monday at 08:30 | AI weekly reports for the whole company and each team for the previous week |
 | `30 0 1 * *` | First day of each month at 08:30 | AI monthly reports for the whole company and each team for the previous month |
 
 If the LLM fails, a data-only version of the report is still saved. Pre-generated reports always exclude private projects and include a note to that effect at the end. Email goes out through Cloudflare Email Service first (the sending domain must be onboarded under Email Service > Email Sending) and falls back to AgentMail if that fails; recipients on Cloudflare's suppression list are not retried. If neither is configured, only Email delivery is skipped; in-app notifications are unaffected.

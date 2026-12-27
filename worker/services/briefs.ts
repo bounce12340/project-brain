@@ -7,6 +7,7 @@ import { canViewProject } from "./permissions";
 import { HEALTH_VALUES, refreshProjectHealth, type Health } from "./project-health";
 import { taipeiDate } from "./time";
 import { healthState } from "../../src/project-health";
+import { isPhase, type ProjectPhase } from "../../src/project-phase";
 
 /**
  * 主管摘要：專案的「一句結論＋需要主管決定的事」，法規的「白話標題＋分級＋影響＋要做的事」。
@@ -33,7 +34,7 @@ const clip = (value: unknown, field: BriefField): string => {
 
 // ---------- 專案 ----------
 
-export interface ProjectBriefInput { headline?: string | null; decision_needed?: string | null }
+export interface ProjectBriefInput { headline?: string | null; decision_needed?: string | null; phase?: ProjectPhase | null }
 
 /** 從請求讀出專案摘要；格式或字數不對回 error。 */
 export function parseProjectBrief(body: Record<string, unknown>): ProjectBriefInput | { error: string } {
@@ -41,13 +42,18 @@ export function parseProjectBrief(body: Record<string, unknown>): ProjectBriefIn
   if (headline && typeof headline === "object") return headline;
   const decision = briefText(body, "decision_needed");
   if (decision && typeof decision === "object") return decision;
-  return { ...(headline !== undefined ? { headline } : {}), ...(decision !== undefined ? { decision_needed: decision } : {}) };
+  const phase = body.phase === "" ? null : body.phase;
+  if (phase !== undefined && phase !== null && !isPhase(phase)) return { error: "階段只能是準備、送件、審查、補件或核准" };
+  return { ...(headline !== undefined ? { headline } : {}), ...(decision !== undefined ? { decision_needed: decision } : {}), ...(phase !== undefined ? { phase } : {}) };
 }
 
-/** 寫入專案摘要，只改有傳的欄位。結論改了（或重新確認）才更新 headline_at。 */
+/** 寫入專案摘要，只改有傳的欄位。結論改了（或重新確認）才更新 headline_at；文字真的不同才更新 headline_changed_at。 */
 export async function saveProjectBrief(db: D1Database, projectId: string, input: ProjectBriefInput): Promise<void> {
   if (input.headline !== undefined) {
-    await db.prepare("UPDATE projects SET headline=?,headline_at=CASE WHEN ? IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(input.headline, input.headline, projectId).run();
+    await db.prepare("UPDATE projects SET headline_changed_at=CASE WHEN ? IS NULL THEN NULL WHEN headline IS ? THEN headline_changed_at ELSE CURRENT_TIMESTAMP END,headline=?,headline_at=CASE WHEN ? IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(input.headline, input.headline, input.headline, input.headline, projectId).run();
+  }
+  if (input.phase !== undefined) {
+    await db.prepare("UPDATE projects SET phase_at=CASE WHEN phase IS ? THEN phase_at WHEN ? IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END,phase=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(input.phase, input.phase, input.phase, projectId).run();
   }
   if (input.decision_needed !== undefined) {
     // 有帶這個欄位就代表有人看過這件事還沒決定，所以同樣的內容再存一次也算重新確認。
@@ -87,7 +93,7 @@ export async function draftProjectBrief(env: Env, projectId: string, lang: AiLan
   const db = env.DB;
   const today = taipeiDate();
   const [project, tasks, milestones, updates] = await Promise.all([
-    db.prepare("SELECT name,status,progress,target_date,goal_summary,description,health,health_at,headline,decision_needed FROM projects WHERE id=?").bind(projectId).first<Record<string, unknown>>(),
+    db.prepare("SELECT name,status,phase,target_date,goal_summary,description,health,health_at,headline,decision_needed FROM projects WHERE id=?").bind(projectId).first<Record<string, unknown>>(),
     db.prepare("SELECT title,due_date FROM tasks WHERE project_id=? AND done=0 ORDER BY due_date IS NULL, due_date LIMIT 12").bind(projectId).all(),
     db.prepare("SELECT title,COALESCE(end_date,due_date) AS due_date,done FROM milestones WHERE project_id=? AND kind='milestone' ORDER BY done, COALESCE(end_date,due_date) IS NULL, COALESCE(end_date,due_date) LIMIT 12").bind(projectId).all(),
     // 系統自動寫的「✔ 完成…」也有用（代表最近完成什麼），但人寫的內容才是主要依據。

@@ -15,6 +15,7 @@ import { scheduledJobForCron } from "./services/schedule";
 import { refreshStaleProjectRisks } from "./services/project-risk";
 import { runAgentScheduler } from "./services/agent-platform";
 import { draftPendingRegBriefs } from "./services/briefs";
+import { sendWeeklyBriefs } from "./services/weekly-brief";
 import { withSecurityHeaders } from "./services/security-headers";
 
 const app = new Hono<AppContext>();
@@ -83,7 +84,11 @@ export default {
       // 清掉過期的 AI 連接器授權與 token。
       ctx.waitUntil(oauthProvider(env).purgeExpiredData(env).then((result) => console.log(JSON.stringify({ message: "清除過期 OAuth 資料", ...result }))).catch((error) => console.error(JSON.stringify({ message: "清除過期 OAuth 資料失敗", error: String(error) }))));
     }
-    else if (job === "weekly-reports") ctx.waitUntil(regenerateWeeklyReports(env).then((result) => console.log(JSON.stringify({ message: "AI 週報完成", ...result }))));
+    else if (job === "weekly-reports") {
+      ctx.waitUntil(regenerateWeeklyReports(env).then((result) => console.log(JSON.stringify({ message: "AI 週報完成", ...result }))));
+      // 台北時間週一 08:30：寄一頁專案摘要給有訂閱的人。
+      ctx.waitUntil(sendWeeklyBriefs(env).then((result) => console.log(JSON.stringify({ message: "每週專案摘要", ...result }))).catch((error) => console.error(JSON.stringify({ message: "每週專案摘要失敗", error: String(error) }))));
+    }
     else if (job === "monthly-reports") ctx.waitUntil(regenerateMonthlyReports(env).then((result) => console.log(JSON.stringify({ message: "AI 月報完成", ...result }))));
     else if (job === "project-risk") {
       ctx.waitUntil(refreshStaleProjectRisks(env).then((result) => {

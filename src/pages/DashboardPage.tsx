@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, formatDate } from "../api";
+import { api, formatDate, today } from "../api";
 import { useAuth } from "../auth";
 import { CHART } from "../chartTheme";
 import { Empty, ErrorBox, HealthBadge, Loading, PageHeader, ProgressBar, RiskBadge } from "../components/UI";
@@ -15,7 +15,7 @@ import type { Project } from "../types";
 import { plainMarkdown } from "../markdown";
 import { BRIEF_TEXT } from "../brief-i18n";
 import { BriefBoard, type BriefRegulation } from "../components/BriefBoard";
-import { briefReady, canPrepareBrief, readDashboardView, writeDashboardView, type DashboardView } from "../project-brief";
+import { briefReady, canPrepareBrief, readDashboardView, writeDashboardView, progressKnown, type DashboardView, type ProjectChange } from "../project-brief";
 
 // 圖表在頁面最下面，捲到附近才下載圖表套件（約 100 KB）。
 const DashboardCharts = lazy(() => import("../components/DashboardCharts"));
@@ -23,6 +23,7 @@ const chartsPlaceholder = <div className="mt-6 grid gap-6 lg:grid-cols-3">{[0, 1
 
 interface DashboardData {
   regulations?: { total: number; items: BriefRegulation[] };
+  open_milestones?: Array<{ project_id: string; title: string; due_date: string }>; changes?: ProjectChange[];
   kpis: { active_projects: number; overdue_milestones: number; today_todos: number; week_updates: number };
   projects: Project[]; recent_updates: Array<{ id: string; project_id: string; project_name: string; author_name: string; content: string; created_at: string }>;
   charts: { group_status: Array<Record<string, string | number>>; clinical_enrollments: Array<{ record_date: string; count: number; project_name: string; target_n: number }>; bd_fees: Array<{ month: string; currency: string; total: number }> };
@@ -52,6 +53,8 @@ export function DashboardPage() {
   // 一鍵 AI 風險審視的範圍：我負責或參與的進行中／暫停專案，不受組別篩選影響。
   const myProjects = useMemo(() => ongoing.filter((project) => isMine(project, user?.id)), [ongoing, user?.id]);
   const visible = useMemo(() => filterMine(filterProjectsByGroup(ongoing, group), user?.id, mine), [ongoing, group, mine, user?.id]);
+  // 「近 7 天的變化」也要看得到剛結案或封存的專案，所以從全部專案篩，不只進行中的。
+  const changedProjects = useMemo(() => filterMine(filterProjectsByGroup(data?.projects ?? [], group), user?.id, mine), [data, group, mine, user?.id]);
   // 點專案名稱在下方展開快覽，不必切到專案內頁再切分頁。
   const [open, setOpen] = useState<Set<string>>(new Set());
   const visibleUpdates = useMemo(
@@ -112,16 +115,17 @@ export function DashboardPage() {
   const hiddenDecisions = ongoing.filter((project) => project.decision_needed).length - visible.filter((project) => project.decision_needed).length;
   const viewSwitch = <div role="group" aria-label={brief.viewLabel} className="flex gap-1 rounded-control border border-nexus-line p-1">{([["brief", brief.viewBrief], ["full", brief.viewFull]] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={view === key} className={`rounded-control px-3 py-1 text-sm ${view === key ? "bg-nexus-raised font-semibold text-star" : "text-star-dim hover:text-star"}`} onClick={() => chooseView(key)}>{label}</button>)}</div>;
   const licenseAlerts = data.v6.license_alerts.length > 0 && <section className="panel mb-6 border-danger"><h2 className="font-bold text-danger">{t("dashboard.licenseAlerts")}</h2><div className="mt-3 grid gap-3 md:grid-cols-2">{data.v6.license_alerts.map((item) => <Link className="border border-nexus-line p-3 hover:border-danger" to={`/projects/${item.project_id}`} key={item.id}><div className="flex items-start justify-between gap-3"><div><p className="font-medium">{item.name}</p><p className="text-xs text-star-dim">{item.project_name} · {item.subject}</p></div><span className="badge text-danger">{item.expires_at}</span></div></Link>)}</div></section>;
-  const headerActions = <div className="flex flex-wrap items-center gap-3">{ongoing.some((project) => canPrepareBrief(project, user)) && <Link className="btn-secondary" to="/briefs">{brief.organize}</Link>}{viewSwitch}</div>;
+  const headerActions = <div className="no-print flex flex-wrap items-center gap-3">{ongoing.some((project) => canPrepareBrief(project, user)) && <Link className="btn-secondary" to="/briefs">{brief.organize}</Link>}{view === "brief" && <button type="button" className="btn-secondary" onClick={() => window.print()}>{brief.print}</button>}{viewSwitch}</div>;
   if (view === "brief") return <><PageHeader title={t("nav.dashboard")} description={brief.description} actions={headerActions} />
-    {(mineUseful || groups.length > 1) && <div className="mb-4 flex flex-wrap items-center gap-3">
+    <p className="print-only mb-4 text-sm">{today()}{group && ` · ${groups.find((item) => item.id === group)?.name ?? ""}`}{mine && ` · ${t("dashboard.mineOnly")}`}</p>
+    {(mineUseful || groups.length > 1) && <div className="no-print mb-4 flex flex-wrap items-center gap-3">
       {groups.length > 1 && <select className="!py-1.5 text-sm" aria-label={t("dashboard.groupFilter")} value={group} onChange={(event) => chooseGroup(event.target.value)}><option value="">{t("dashboard.allGroups")}</option>{groups.map((item) => <option value={item.id} key={item.id}>{item.count ? item.name : t("dashboard.groupEmpty", { name: item.name })}</option>)}</select>}
       {mineUseful && <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4" checked={mine} onChange={(event) => chooseMine(event.target.checked)} />{t("dashboard.mineOnly")}</label>}
     </div>}
     {error && <ErrorBox message={error} />}
     {licenseAlerts}
     <div data-tour="kpi" className="space-y-6">{!visible.length && <Empty>{t(mine ? "dashboard.noMine" : "dashboard.noProjects")}</Empty>}
-      {(visible.length > 0 || hiddenDecisions > 0 || (data.regulations?.total ?? 0) > 0) && <BriefBoard projects={visible} hiddenDecisions={hiddenDecisions} regulations={data.regulations ?? { total: 0, items: [] }} />}</div>
+      {(visible.length > 0 || hiddenDecisions > 0 || (data.regulations?.total ?? 0) > 0) && <BriefBoard projects={visible} changedProjects={changedProjects} changes={data.changes ?? []} milestones={data.open_milestones ?? []} hiddenDecisions={hiddenDecisions} regulations={data.regulations ?? { total: 0, items: [] }} />}</div>
   </>;
   return <><PageHeader title={t("nav.dashboard")} description={t("dashboard.description")} actions={headerActions} />
     {/* 收文登記簿的一列：五個數字共用一張紙，用細線分欄，不再是五個一樣的方塊。 */}
@@ -147,7 +151,7 @@ export function DashboardPage() {
             {/* 整列是展開快覽的按鈕；進專案內頁的連結在快覽裡，兩者不能巢狀。 */}
             <button type="button" className="block min-w-0 flex-1 text-left" aria-expanded={expanded} aria-controls={`glance-${project.id}`} aria-label={t("glance.toggle", { name: project.name })} onClick={() => toggleOpen(project.id)}>
               <div className="mb-2 flex justify-between gap-3"><span className="font-serif font-semibold"><span aria-hidden="true" className={`mr-1.5 inline-block font-sans text-star-dim transition-transform ${expanded ? "rotate-90" : ""}`}>▸</span>{project.visibility === "private" && "🔒 "}{project.name}</span><span className="flex shrink-0 items-center gap-3 text-xs text-star-dim">{project.group_name}<HealthBadge health={project.health} at={project.health_at} /><RiskBadge level={project.risk_level} /></span></div>
-              <ProgressBar value={project.progress} />
+              <ProgressBar value={project.progress} known={progressKnown(project)} />
             </button>
           </div>
           {expanded && <div id={`glance-${project.id}`} className="border-t border-nexus-line p-3 sm:p-4"><ProjectGlance projectId={project.id} /></div>}
